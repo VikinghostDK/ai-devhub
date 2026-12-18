@@ -1,122 +1,41 @@
 # AI DevHub
 
-by Johan L. Vikinghost
+**Run Claude, ChatGPT and Gemini in one self-hosted web UI.** Compare their answers side by side or build
+a team of AI coding agents that can plan a change, edit files and review the result in the same project.
 
-AI DevHub is a self-hosted web workspace. One person uses Claude, ChatGPT and Gemini in one place: in one
-conversation, in turn, side by side, or as a team with a lead who can delegate work.
+AI DevHub runs **Claude Code**, **OpenAI Codex CLI** and **Google Antigravity CLI** on your Debian 13 server.
+You sign in with your own subscriptions and work from a browser. Each installation is for one person.
 
-It drives the vendors' own command-line programs (Claude Code, Codex CLI and Antigravity CLI), unmodified,
-with the subscriptions you already have. It runs on your own Linux server and is reached through a browser.
+**[Install on Debian 13](#install)** · [Team mode](#team-mode) · [Screenshots](#screenshots) · [Latest release](https://github.com/VikinghostDK/ai-devhub/releases/latest) · [MIT licence](LICENSE)
 
-![Chat](docs/screenshots/chat.png)
+![AI DevHub Team mode showing a coding assignment, the changed file and a direct question to the reviewer](docs/screenshots/team.png)
+
+## Choose a conversation mode
+
+| What you want to do | Mode | How it works |
+| --- | --- | --- |
+| Fix a bug with one agent | **Solo** | One AI handles the task. |
+| Refine a plan together | **Round table** | Each AI reads the earlier replies and takes a turn for up to five rounds. |
+| Get independent opinions | **Compare** | Each AI answers independently in read-only mode. The first AI then combines the answers. |
+| Ask for a second opinion while coding | **Lead** | The first AI does the work and can ask the others for read-only advice. |
+| Delegate implementation and review | **[Team](#team-mode)** | A lead assigns tasks to named members and checks their work. Save up to eight members per team. |
+
+For example, choose Claude as lead, ChatGPT as coder and Gemini as a read-only reviewer. Then try this prompt in **Team** mode.
+
+> Have the coder add a regression test for the checkout bug and fix it. Ask the reviewer to check the diff for
+> edge cases. Show me what changed and which tests passed.
+
+By default, you approve commands and file changes. Each tab has its own Linux user, files, sign-ins and
+network rules. You can also connect [SSH servers](#servers), add [Model Context Protocol (MCP) tools and skills](#mcp-servers-and-skills)
+and track which agent is waiting for approval.
 
 ## Contents
 
-- [Use, subscriptions and trademarks](#use-subscriptions-and-trademarks)
-- [Screenshots](#screenshots)
-- [Features](#features)
-- [How it works](#how-it-works)
-- [Requirements](#requirements)
-- [Install](#install)
-- [First run](#first-run)
-- [Signing in to the site](#signing-in-to-the-site)
-- [Tabs](#tabs)
-- [Signing the AIs in](#signing-the-ais-in)
-- [Conversations](#conversations)
-- [Team mode](#team-mode)
-- [Files and projects](#files-and-projects)
-- [Servers](#servers)
-- [MCP servers and skills](#mcp-servers-and-skills)
-- [Optional tools: Blender and the Craft apps](#optional-tools-blender-and-the-craft-apps)
-- [Updating](#updating)
-- [Backup](#backup)
-- [Recovery](#recovery)
-- [Configuration](#configuration)
-- [Limits and caveats](#limits-and-caveats)
-- [Security](#security)
-- [Documentation](#documentation)
-- [Credits](#credits)
-- [Licence](#licence)
-
-## Use, subscriptions and trademarks
-
-- **One person per install.** An installation is for one person and that person's own subscriptions. With the
-  password sign-in there is one owner account, and there is no user management. Do not share an installation or its
-  sign-in with other people, and do not offer the AIs to others through it.
-- **Your own subscriptions.** Each AI is used with the account you sign in with. Follow each vendor's terms of
-  use for the subscription and the programs you use.
-- **No API.** AI DevHub does not expose any model as an API and does not proxy vendor services for other
-  clients.
-- **Not affiliated.** AI DevHub is not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude,
-  ChatGPT, Gemini, Claude Code, Codex CLI, Antigravity CLI and the other names used here belong to their
-  owners.
-
-## Screenshots
-
-| | |
-|---|---|
-| ![A conversation with two AIs](docs/screenshots/chat.png) | ![Compare](docs/screenshots/compare.png) |
-| Chat: one conversation, several AIs | Compare: answers side by side, then merged |
-| ![Lead](docs/screenshots/lead.png) | ![Tabs](docs/screenshots/tabs.png) |
-| Lead: one AI works, the others advise | Tabs: separate workspaces |
-| ![Team builder](docs/screenshots/team-builder.png) | ![Team conversation](docs/screenshots/team.png) |
-| Choose members, roles and models | Follow assignments and inspect changed files |
-| ![Signing an AI in](docs/screenshots/ai-sign-in.png) | ![Files](docs/screenshots/files.png) |
-| Signing an AI in from the browser | Files and projects |
-| ![Servers](docs/screenshots/servers.png) | ![MCP servers](docs/screenshots/mcp.png) |
-| Servers over SSH | MCP servers |
-| ![Sign-in](docs/screenshots/sign-in.png) | ![First run](docs/screenshots/first-run-setup.png) |
-| Sign-in | First run: the owner account |
-| ![Sign-in on a phone](docs/screenshots/sign-in-390.png) | ![Chat on a phone](docs/screenshots/chat-390.png) |
-| Sign-in on a narrow screen | Chat on a narrow screen |
-
-The screenshots use made-up data.
-
-## Features
-
-- **Five ways to work with the AIs**, chosen per conversation:
-  - **Solo**: one AI answers.
-  - **Round table**: the AIs take turns, each reading the previous replies, for one to five rounds.
-  - **Compare**: every AI answers the same message independently, at the same time and read-only; the first AI then
-    merges the answers.
-  - **Lead**: the first AI does the work and may ask the others for advice. Advisers answer read-only and cannot
-    run commands or change files.
-  - **Team** lets a lead assign tasks to named members. Save a team for later or build one for this conversation.
-- **Tabs**: separate workspaces inside the same site, up to 12. Each tab has its own Linux user, its own
-  conversations, files, sign-ins and network rules. See [Tabs](#tabs).
-- **Approvals**: by default an AI asks before it runs a command or changes a file, and the request shows the full
-  detail. A per-conversation **Bypass** switch lets it proceed without asking, still inside its box.
-- **Projects and files**: a project is a folder the conversations can share. Browse, upload (up to 2 GB per
-  file, in pieces), search, edit text files, view PDFs and images, move things to a trash, restore them, and
-  download folders as zip files.
-- **Servers over SSH**: an AI can connect to servers you add, with a key that never enters the AI's box.
-- **MCP servers**: add tools by command or by URL, import the usual `mcpServers` JSON, or search the public MCP
-  registry. Each server is checked before it is used.
-- **Skills**: folders with a `SKILL.md` file, shared by all three AIs. Call one with `/skill-name` at the start
-  of a message.
-- **Images**: ask ChatGPT or Gemini to make an image; it is saved in the conversation's folder.
-- **Models and limits**: each AI's models and usage limits as its vendor program reports them.
-- **Activity**: see what is running and where an AI is waiting for an approval.
-- **Sign-in**: one owner account, with an optional authenticator app and recovery codes, or single sign-on
-  with any OpenID Connect provider.
-- **Maintenance**: the three vendor programs are updated nightly in a separate, verified step, and the data is
-  backed up nightly.
-- **Optional tools**: Blender and the Craft apps, as tools the AIs can use. Off by default.
-
-## How it works
-
-AI DevHub is a small PHP site in front of one runner per tab. A runner is a Node.js process that runs as its
-own Linux user. For each message, the runner starts the vendor program in a sandbox, passes on the work and
-streams the answer back to the browser.
-
-Each tab is isolated: its own Linux user, its own network namespace (the way out of the tab is filtered by
-the firewall), and its own sandbox for every AI turn. The AI sees the conversation's folder, its project and
-its own state; it does not see the other tabs, the site's data or the server's configuration.
-
-The site never reads the vendors' sign-in files. Each vendor program writes its own login inside its tab, and
-the site only relays the link and the code you type when you sign in.
-
-For the parts and the path of a message, see [docs/architecture.md](docs/architecture.md).
+- **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
+- **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
+- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
+- **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
+- **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
 ## Requirements
 
@@ -138,16 +57,19 @@ and stops if the sandbox cannot start.
 
 ## Install
 
-On the server, as root:
+Check the [server requirements](#requirements) first. For a fresh install with HTTPS, point your domain at the
+server, replace `ai.example.com` below with that domain and run these commands as root. If you already have a
+reverse proxy, follow the [reverse proxy guide](docs/reverse-proxy.md) instead.
 
-```
+```bash
 apt-get install -y git
 git clone https://github.com/VikinghostDK/ai-devhub
 cd ai-devhub
 bash server/install.sh --host ai.example.com --tls certbot
 ```
 
-The first install needs `--host` and a way in. Give exactly one of these:
+The first install needs `--host` and one connection option. Choose `--tls certbot`, `--behind-proxy ADDRESS`
+or `--tls off` for a local installation check.
 
 | Option | What it does |
 |---|---|
@@ -348,6 +270,63 @@ installed and updated by their own nightly steps.
 
 Without the option, Blender and the Craft apps are listed as "Not installed on this server".
 
+## Features
+
+- **Tabs**: separate workspaces inside the same site, up to 12. Each tab has its own Linux user, its own
+  conversations, files, sign-ins and network rules. See [Tabs](#tabs).
+- **Approvals**: by default an AI asks before it runs a command or changes a file, and the request shows the full
+  detail. A per-conversation **Bypass** switch lets it proceed without asking, still inside its box.
+- **Projects and files**: a project is a folder the conversations can share. Browse, upload (up to 2 GB per
+  file, in pieces), search, edit text files, view PDFs and images, move things to a trash, restore them, and
+  download folders as zip files.
+- **Servers over SSH**: an AI can connect to servers you add, with a key that never enters the AI's box.
+- **MCP servers**: add tools by command or by URL, import the usual `mcpServers` JSON, or search the public MCP
+  registry. Each server is checked before it is used.
+- **Skills**: folders with a `SKILL.md` file, shared by all three AIs. Call one with `/skill-name` at the start
+  of a message.
+- **Images**: ask ChatGPT or Gemini to make an image; it is saved in the conversation's folder.
+- **Models and limits**: each AI's models and usage limits as its vendor program reports them.
+- **Activity**: see what is running and where an AI is waiting for an approval.
+- **Sign-in**: one owner account, with an optional authenticator app and recovery codes, or single sign-on
+  with any OpenID Connect provider.
+- **Maintenance**: the three vendor programs are updated nightly in a separate, verified step, and the data is
+  backed up nightly.
+- **Optional tools**: Blender and the Craft apps, as tools the AIs can use. Off by default.
+
+## How it works
+
+AI DevHub is a small PHP site in front of one runner per tab. A runner is a Node.js process that runs as its
+own Linux user. For each message, the runner starts the vendor program in a sandbox, passes on the work and
+streams the answer back to the browser.
+
+Each tab is isolated: its own Linux user, its own network namespace (the way out of the tab is filtered by
+the firewall), and its own sandbox for every AI turn. The AI sees the conversation's folder, its project and
+its own state; it does not see the other tabs, the site's data or the server's configuration.
+
+The site never reads the vendors' sign-in files. Each vendor program writes its own login inside its tab, and
+the site only relays the link and the code you type when you sign in.
+
+For the parts and the path of a message, see [docs/architecture.md](docs/architecture.md).
+
+## Screenshots
+
+| Working with agents | Managing your workspace |
+|---|---|
+| ![A conversation with two AIs](docs/screenshots/chat.png) | ![First-run setup](docs/screenshots/first-run-setup.png) |
+| Claude and ChatGPT in one conversation | First-run setup |
+| ![Lead](docs/screenshots/lead.png) | ![Tabs](docs/screenshots/tabs.png) |
+| A lead asks another AI for advice | Separate workspaces in tabs |
+| ![Set roles and models in the Team builder](docs/screenshots/team-builder.png) | ![Connect Claude, ChatGPT and Gemini](docs/screenshots/ai-sign-in.png) |
+| Choose members, roles and models | Sign in to each AI from your browser |
+| ![Project files](docs/screenshots/files.png) | ![SSH server connections](docs/screenshots/servers.png) |
+| Files and projects | Servers over SSH |
+| ![Compare mode](docs/screenshots/compare.png) | ![MCP servers](docs/screenshots/mcp.png) |
+| Independent answers side by side | MCP servers |
+| ![Chat on a phone](docs/screenshots/chat-390.png) | ![Sign-in on a phone](docs/screenshots/sign-in-390.png) |
+| Mobile chat | Mobile sign-in |
+
+The [desktop sign-in page](docs/screenshots/sign-in.png) and all the screenshots above use sample data.
+
 ## Updating
 
 Update the code by getting the new version and running the installer again with the same options. Without options the
@@ -415,6 +394,19 @@ The site's settings are in `/etc/aiws/site.php`. Every setting, its default, and
 - **Removed tabs are kept.** Removing a tab moves its folder aside; it is not deleted until you delete it.
 - **The backup is not encrypted** and stays on the server unless you copy it elsewhere.
 - **Containers** need the conditions described under [Requirements](#requirements).
+
+## Use, subscriptions and trademarks
+
+- **One person per install.** An installation is for one person and that person's own subscriptions. With the
+  password sign-in there is one owner account, and there is no user management. Do not share an installation or its
+  sign-in with other people, and do not offer the AIs to others through it.
+- **Your own subscriptions.** Each AI is used with the account you sign in with. Follow each vendor's terms of
+  use for the subscription and the programs you use.
+- **No API.** AI DevHub does not expose any model as an API and does not proxy vendor services for other
+  clients.
+- **Not affiliated.** AI DevHub is not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude,
+  ChatGPT, Gemini, Claude Code, Codex CLI, Antigravity CLI and the other names used here belong to their
+  owners.
 
 ## Security
 
