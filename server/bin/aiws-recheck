@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run by aiws-recheck.timer. The PHP job (as www-data) asks the single sign-on provider about every session that is due
+# and ends the refused ones. Exit 3 = sessions ended that nginx has not been reloaded for: reload nginx (its
+# old workers close their open live streams within worker_shutdown_timeout, 10 s), and only when that
+# worked, tell the job so. A failed reload is tried again on the next run.
+set -u
+php_job() { runuser -u www-data -- /usr/bin/php /opt/aiws/site/bin/recheck.php "$@"; }
+pending=$(php_job)
+code=$?
+if [ "$code" -eq 3 ]; then
+  if systemctl reload nginx; then
+    php_job --ack "$pending"
+    echo "sessions ended (up to $pending): nginx reloaded, their live streams cut"
+    exit 0
+  fi
+  echo "sessions ended, but nginx did not reload: trying again on the next run" >&2
+  exit 1
+fi
+exit "$code"

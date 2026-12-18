@@ -1,0 +1,8 @@
+[Unit]
+Description=AI DevHub backup (databases and conversation files, never AI logins)
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/opt/aiws/server/bin/aiws-backup

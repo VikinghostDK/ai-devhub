@@ -1,0 +1,31 @@
+[Unit]
+Description=AI DevHub: one tab request
+After=aiws-firewall.service
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/perl /opt/aiws/server/bin/aiws-tabd
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+# Writable: /etc, because useradd and userdel replace /etc/passwd, group, shadow and gshadow by renaming
+# new copies into place and `systemctl enable` makes links in /etc/systemd/system (bind-mounting single
+# files cannot carry a rename); /home (the homes), the folder for removed tabs, its own log folder (root's),
+# the runners' socket folders, and its lock folder. Nothing else; no network but local sockets.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc /home -/var/lib/aiws/removed /var/log/aiws /run/aiws -/var/log/faillog -/var/log/lastlog
+RuntimeDirectory=aiws-lock
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+# A request waits for the lock behind at most one other change (each waits at most 60 s for its runner).
+TimeoutStartSec=300

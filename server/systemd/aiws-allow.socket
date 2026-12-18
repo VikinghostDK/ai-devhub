@@ -1,0 +1,13 @@
+[Unit]
+Description=AI DevHub: firewall openings for connected servers (socket)
+
+[Socket]
+ListenStream=/run/aiws-allow.sock
+SocketUser=root
+SocketGroup=aiws-allow
+SocketMode=0660
+Accept=yes
+MaxConnections=64
+
+[Install]
+WantedBy=sockets.target

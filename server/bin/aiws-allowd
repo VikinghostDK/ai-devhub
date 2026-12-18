@@ -1,0 +1,155 @@
+#!/usr/bin/perl
+# aiws-allowd: one request per connection on /run/aiws-allow.sock (aiws-allow.socket, Accept=yes, root).
+# Request: "<open|close> <tab id> <IPv4> <port>\n". The tab must be in the registry (/etc/aiws/tabs.json).
+# The peer's uid decides: ai-<id> may only change its own tab; root may change any. Only one plain dotted
+# private IPv4 address (10/8, 172.16/12, 192.168/16, no leading zeros), never the router (the default
+# gateway), the tabs' own networks or this machine, and a port from 1 to 65535. The opening goes into
+# /etc/aiws/allow-<id> (as "address port", written atomically, never through a link) and into the nftables
+# set allowp_<id> ("-" written "_"), so it survives a reboot and a rerun of install.sh. Changes are
+# serialised by a lock (the one aiws-tabd takes to write the registry) and logged.
+use strict;
+use warnings;
+use Socket qw(SOL_SOCKET SO_PEERCRED);
+use Fcntl qw(:flock :mode O_WRONLY O_RDWR O_CREAT O_EXCL O_APPEND O_NOFOLLOW O_NONBLOCK);
+use JSON::PP;
+
+my $ETC = $ENV{AIWS_ETC} || '/etc/aiws';
+my $LOG = $ENV{AIWS_ALLOW_LOG} || '/var/log/aiws/allow.log';
+my $NFT = $ENV{AIWS_NFT} || 'nft';     # tests only: a stand-in that fails
+my $TABLE = $ENV{AIWS_FW_TABLE} || 'aiws';
+my $UP = ($ENV{AIWS_USER_PREFIX} // '') =~ /\A[a-z][a-z0-9-]{0,7}\z/ ? $ENV{AIWS_USER_PREFIX} : 'ai-';
+my $LOCKFILE = $ENV{AIWS_ALLOW_LOCK} || '/run/aiws-lock/allow.lock';   # root 0700 (the units' RuntimeDirectory)
+$ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+# nft quietly: this service's stdout is the client's socket, and `nft get` prints the set.
+sub nft_ok {
+  my $pid = fork() // return 0;
+  if ($pid == 0) { open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null'); exec($NFT, @_); exit 127 }
+  waitpid($pid, 0);
+  return $? == 0;
+}
+
+# A refusal is a normal answer: the client exits 1 on it, this service always ends cleanly.
+sub reply { print STDOUT "$_[0]\n"; exit 0 }
+# A root-only place: a folder owned by root that no one else may write to.
+sub root_dir_ok { my @st = lstat($_[0]); @st && S_ISDIR($st[2]) && $st[4] == 0 && !($st[2] & 022) }
+# Open a file of ours for root's own use: never through a link, only a plain file owned by root with one
+# name, in a root-only folder.
+sub open_root_file {
+  my ($path, $flags, $mode) = @_;
+  (my $dir = $path) =~ s{/[^/]+\z}{};
+  return undef unless root_dir_ok($dir eq '' ? '/' : $dir);
+  # O_NONBLOCK: a FIFO put in its place cannot hold the open; fstat on the handle then refuses it.
+  sysopen(my $fh, $path, $flags | O_NOFOLLOW | O_NONBLOCK, $mode) or return undef;
+  my @st = stat($fh);
+  return undef unless @st && S_ISREG($st[2]) && $st[4] == 0 && $st[3] == 1;
+  return $fh;
+}
+sub note {
+  my ($msg) = @_;
+  $msg =~ s/[\x00-\x1f\x7f]/?/g;
+  $msg = substr($msg, 0, 400);
+  system('logger', '-t', 'aiws-allow', '--', $msg);
+  my $fh = open_root_file($LOG, O_WRONLY | O_APPEND | O_CREAT, 0640) or return;
+  syswrite($fh, sprintf("%s %s\n", scalar(gmtime), $msg));
+  close $fh;
+}
+
+# Who is asking: the kernel's word, not the request's.
+my $cred = getsockopt(STDIN, SOL_SOCKET, SO_PEERCRED) or reply('refused: no peer credentials');
+my (undef, $uid) = unpack('l l l', $cred);
+my $who = getpwuid($uid) // "uid $uid";
+
+local $/ = "\n";
+my $line = <STDIN>;
+reply('refused: empty request') unless defined $line;
+reply('refused: request too long') if length($line) > 120;
+$line =~ s/\n\z//;
+my $octet = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])/;
+my ($verb, $cat, $ip, $port) = $line =~ /\A(open|close) ([a-z][a-z0-9-]{1,23}) ($octet\.$octet\.$octet\.$octet) ([1-9][0-9]{0,4})\z/
+  or reply("refused: expected <open|close> <tab id> <IPv4> <port>");
+reply("refused: $who may not change $cat") unless $uid == 0 || $who eq "$UP$cat";
+reply('refused: port must be 1 to 65535') if $port > 65535;
+my @o = split /\./, $ip;
+my $private = $o[0] == 10 || ($o[0] == 172 && $o[1] >= 16 && $o[1] <= 31) || ($o[0] == 192 && $o[1] == 168);
+reply('refused: not a private address') unless $private;
+reply('refused: a network or broadcast address') if $o[3] == 0 || $o[3] == 255;
+# The tabs' own namespaces (aiws-netns, 10.88.0.0/16) are never a server's address.
+my $base = $ENV{AIWS_NET_BASE} || '10.88';
+reply('refused: an address of the tabs\' own networks') if "$o[0].$o[1]" eq $base;
+# The router: whatever the default route says, read now (never a fixed address).
+my @gw = map { /^default via (\S+)/ ? $1 : () } `ip -4 route show default`;
+reply('refused: the router (default gateway) is never opened') if grep { $_ eq $ip } @gw;
+my @own = map { /inet (\d+\.\d+\.\d+\.\d+)/ ? $1 : () } `ip -4 -o addr show`;
+reply('refused: this machine itself') if grep { $_ eq $ip } @own;
+
+# One change at a time.
+(my $lockdir = $LOCKFILE) =~ s{/[^/]+\z}{};
+mkdir($lockdir, 0700) unless -e $lockdir;
+my $lock = open_root_file($LOCKFILE, O_RDWR | O_CREAT, 0600) or reply('refused: no lock');
+flock($lock, LOCK_EX) or reply('refused: no lock');
+
+# The tab must be in the registry (read under the lock aiws-tabd holds while it writes it).
+my $known = 0;
+if (open(my $rf, '<:raw', "$ETC/tabs.json")) {
+  my $reg = eval { JSON::PP->new->utf8->decode(do { local $/; <$rf> }) };
+  close $rf;
+  $known = ref $reg eq 'HASH' && ref $reg->{tabs} eq 'ARRAY' && grep { ref $_ eq 'HASH' && ($_->{id} // '') eq $cat } @{ $reg->{tabs} };
+}
+reply('refused: unknown tab') unless $known;
+
+my $file = "$ETC/allow-$cat";
+reply("refused: $file is a link") if -l $file;
+my @lines;
+if (-e $file) {
+  reply("refused: $file is not a plain file") unless -f _;
+  my @st = lstat($file);
+  reply("refused: $file is not root's") unless $st[4] == 0;
+  open(my $in, '<', $file) or reply('refused: cannot read the allow file');
+  @lines = <$in>;
+  close $in;
+}
+my $entry = "$ip $port";
+(my $set = "allowp_$cat") =~ tr/-/_/;
+my $is_entry = sub { my $l = $_[0]; $l =~ s/#.*//; $l =~ s/^\s+|\s+$//g; $l eq $entry };
+my $had = grep { $is_entry->($_) } @lines;
+my $write = sub {
+  my @new = @_;
+  my $tmp = "$file.tmp.$$";
+  sysopen(my $out, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0644) or reply('refused: cannot write the allow file');
+  print $out @new;
+  close $out or reply('refused: cannot write the allow file');
+  rename($tmp, $file) or do { unlink $tmp; reply('refused: cannot replace the allow file') };
+};
+# Is the opening in the live set? 1 yes, 0 no, undef when the set could not be read: a failing nft is
+# never taken for "not there".
+my $present = sub {
+  my $pid = open(my $fh, '-|') // return undef;
+  if ($pid == 0) { open(STDERR, '>', '/dev/null'); exec($NFT, '-n', 'list', 'set', 'inet', $TABLE, $set); exit 127 }
+  my $text = do { local $/; <$fh> } // '';
+  close $fh;
+  return undef if $? != 0 || $text !~ /\bset \Q$set\E\b/;
+  return $text =~ /(?<![0-9.])\Q$ip\E \. \Q$port\E(?![0-9])/ ? 1 : 0;
+};
+if ($verb eq 'open') {
+  $write->(@lines, "$entry\n") unless $had;
+  if (!nft_ok('add', 'element', 'inet', $TABLE, $set, "{ $ip . $port }")) {
+    note("$who: open $cat $ip $port: written, but nft failed");
+    reply('refused: the firewall did not take it');
+  }
+} else {
+  # Closing: the live set first, and only when the opening is really gone there does it leave the file.
+  # Otherwise the entry stays, so a retry (or the next firewall reload) still knows about it.
+  nft_ok('delete', 'element', 'inet', $TABLE, $set, "{ $ip . $port }");
+  my $still = $present->();
+  if (!defined $still) {
+    note("$who: close $cat $ip $port: the firewall could not be read; kept for a retry");
+    reply('refused: the firewall could not be checked; try again');
+  }
+  if ($still) {
+    note("$who: close $cat $ip $port: still open in the firewall; kept for a retry");
+    reply('refused: the firewall still has it open; try again');
+  }
+  $write->(grep { !$is_entry->($_) } @lines) if $had;
+}
+note("$who: $verb $cat $ip $port" . (($verb eq 'open') == !!$had ? ' (already so)' : ''));
+reply("ok $verb $cat $ip $port");

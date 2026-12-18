@@ -1,0 +1,416 @@
+# AI DevHub
+
+by Johan L. Vikinghost
+
+AI DevHub is a self-hosted web workspace. One person uses Claude, ChatGPT and Gemini in one place: in one
+conversation, in turn, side by side, or with one AI leading the work and asking the others for advice.
+
+It drives the vendors' own command-line programs (Claude Code, Codex CLI and Antigravity CLI), unmodified,
+with the subscriptions you already have. It runs on your own Linux server and is reached through a browser.
+
+![Chat](docs/screenshots/chat.png)
+
+## Contents
+
+- [Use, subscriptions and trademarks](#use-subscriptions-and-trademarks)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Install](#install)
+- [First run](#first-run)
+- [Signing in to the site](#signing-in-to-the-site)
+- [Tabs](#tabs)
+- [Signing the AIs in](#signing-the-ais-in)
+- [Conversations](#conversations)
+- [Files and projects](#files-and-projects)
+- [Servers](#servers)
+- [MCP servers and skills](#mcp-servers-and-skills)
+- [Optional tools: Blender and the Craft apps](#optional-tools-blender-and-the-craft-apps)
+- [Updating](#updating)
+- [Backup](#backup)
+- [Recovery](#recovery)
+- [Configuration](#configuration)
+- [Limits and caveats](#limits-and-caveats)
+- [Security](#security)
+- [Documentation](#documentation)
+- [Credits](#credits)
+- [Licence](#licence)
+
+## Use, subscriptions and trademarks
+
+- **One person per install.** An installation is for one person and that person's own subscriptions. With the
+  password sign-in there is one owner account, and there is no user management. Do not share an installation or its
+  sign-in with other people, and do not offer the AIs to others through it.
+- **Your own subscriptions.** Each AI is used with the account you sign in with. Follow each vendor's terms of
+  use for the subscription and the programs you use.
+- **No API.** AI DevHub does not expose any model as an API and does not proxy vendor services for other
+  clients.
+- **Not affiliated.** AI DevHub is not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude,
+  ChatGPT, Gemini, Claude Code, Codex CLI, Antigravity CLI and the other names used here belong to their
+  owners.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![A conversation with two AIs](docs/screenshots/chat.png) | ![Compare](docs/screenshots/compare.png) |
+| Chat: one conversation, several AIs | Compare: answers side by side, then merged |
+| ![Lead](docs/screenshots/lead.png) | ![Tabs](docs/screenshots/tabs.png) |
+| Lead: one AI works, the others advise | Tabs: separate workspaces |
+| ![Signing an AI in](docs/screenshots/ai-sign-in.png) | ![Files](docs/screenshots/files.png) |
+| Signing an AI in from the browser | Files and projects |
+| ![Servers](docs/screenshots/servers.png) | ![MCP servers](docs/screenshots/mcp.png) |
+| Servers over SSH | MCP servers |
+| ![Sign-in](docs/screenshots/sign-in.png) | ![First run](docs/screenshots/first-run-setup.png) |
+| Sign-in | First run: the owner account |
+| ![Sign-in on a phone](docs/screenshots/sign-in-390.png) | ![Chat on a phone](docs/screenshots/chat-390.png) |
+| Sign-in on a narrow screen | Chat on a narrow screen |
+
+The screenshots use made-up data.
+
+## Features
+
+- **Four ways to work with the AIs**, chosen per conversation:
+  - **Solo**: one AI answers.
+  - **Round table**: the AIs take turns, each reading the previous replies, for one to five rounds.
+  - **Compare**: every AI answers the same message independently, at the same time and read-only; the first AI then
+    merges the answers.
+  - **Lead**: the first AI does the work and may ask the others for advice. Advisers answer read-only and cannot
+    run commands or change files.
+- **Tabs**: separate workspaces inside the same site, up to 12. Each tab has its own Linux user, its own
+  conversations, files, sign-ins and network rules. See [Tabs](#tabs).
+- **Approvals**: by default an AI asks before it runs a command or changes a file, and the request shows the full
+  detail. A per-conversation **Bypass** switch lets it proceed without asking, still inside its box.
+- **Projects and files**: a project is a folder the conversations can share. Browse, upload (up to 2 GB per
+  file, in pieces), search, edit text files, view PDFs and images, move things to a trash, restore them, and
+  download folders as zip files.
+- **Servers over SSH**: an AI can connect to servers you add, with a key that never enters the AI's box.
+- **MCP servers**: add tools by command or by URL, import the usual `mcpServers` JSON, or search the public MCP
+  registry. Each server is checked before it is used.
+- **Skills**: folders with a `SKILL.md` file, shared by all three AIs. Call one with `/skill-name` at the start
+  of a message.
+- **Images**: ask ChatGPT or Gemini to make an image; it is saved in the conversation's folder.
+- **Models and limits**: each AI's models and usage limits as its vendor program reports them.
+- **Activity**: see what is running and where an AI is waiting for an approval.
+- **Sign-in**: one owner account, with an optional authenticator app and recovery codes, or single sign-on
+  with any OpenID Connect provider.
+- **Maintenance**: the three vendor programs are updated nightly in a separate, verified step, and the data is
+  backed up nightly.
+- **Optional tools**: Blender and the Craft apps, as tools the AIs can use. Off by default.
+
+## How it works
+
+AI DevHub is a small PHP site in front of one runner per tab. A runner is a Node.js process that runs as its
+own Linux user. For each message, the runner starts the vendor program in a sandbox, passes on the work and
+streams the answer back to the browser.
+
+Each tab is isolated: its own Linux user, its own network namespace (the way out of the tab is filtered by
+the firewall), and its own sandbox for every AI turn. The AI sees the conversation's folder, its project and
+its own state; it does not see the other tabs, the site's data or the server's configuration.
+
+The site never reads the vendors' sign-in files. Each vendor program writes its own login inside its tab, and
+the site only relays the link and the code you type when you sign in.
+
+For the parts and the path of a message, see [docs/architecture.md](docs/architecture.md).
+
+## Requirements
+
+- A server running **Debian 13**, with systemd, nftables and unprivileged user namespaces (the sandbox is built
+  on bubblewrap). The installer is written for Debian 13 and for no other system.
+- `root` access on the server to run the installer.
+- Internet access from the server: the vendor programs, their updates and the optional tools come from the internet.
+- For HTTPS with certbot: a name for the site (for example `ai.example.com`) that points to the server, with
+  ports 80 and 443 reachable from the internet. Behind your own reverse proxy, the proxy must terminate HTTPS for
+  the name; see [docs/reverse-proxy.md](docs/reverse-proxy.md).
+- An account with each AI you want to use (Claude, ChatGPT, Gemini), each with its own subscription.
+
+**Containers.** The installer and the sandbox need more than an application container offers. They need systemd as
+the init process, the ability to create network namespaces and virtual ethernet pairs, nftables rules, and
+bubblewrap able to create user namespaces. A system container that gives these (for example an unprivileged LXC
+container) is what the network helper's own notes describe. A plain application container (for example Docker
+without special privileges) is not tested for this release. The installer runs a sandbox check before it finishes
+and stops if the sandbox cannot start.
+
+## Install
+
+On the server, as root:
+
+```
+apt-get install -y git
+git clone https://github.com/VikinghostDK/ai-devhub
+cd ai-devhub
+bash server/install.sh --host ai.example.com --tls certbot
+```
+
+The first install needs `--host` and a way in. Give exactly one of these:
+
+| Option | What it does |
+|---|---|
+| `--host NAME` | The name people use for the site, for example `ai.example.com`. Needed on the first install. |
+| `--tls certbot` | nginx gets a Let's Encrypt certificate itself. Certbot asks for an e-mail address and its terms the first time. The name must point at the server, and port 80 must be reachable from the internet. If no certificate can be had, the installer switches the site off and says why; fix the cause and run the installer again. |
+| `--behind-proxy ADDRESS` | Your reverse proxy at `ADDRESS` (IPv4 or IPv6) ends HTTPS for visitors and talks to the server on port 80. The server accepts that address only. See [docs/reverse-proxy.md](docs/reverse-proxy.md). |
+| `--tls off` | No TLS, reachable from no other machine. Use it only to check an install. The site answers every page with an "HTTPS required" message, so nobody can sign in until the install runs with `--tls certbot` or `--behind-proxy`. |
+| `--with-blender` | Installs Blender as a tool for the AIs. See [Optional tools](#optional-tools-blender-and-the-craft-apps). |
+| `--with-craft` | Installs the Craft apps as tools for the AIs. See [Optional tools](#optional-tools-blender-and-the-craft-apps). |
+
+The installer does not refuse two TLS options together: the later one wins. Give one.
+
+The options are checked before anything is installed, so `--help` or a wrong option changes nothing. If a step fails,
+the installer stops and says which step, the line and the command that failed. Run it again after fixing the cause.
+
+The installer installs the packages, Node.js 24, the three vendor programs, the site's code under `/opt/aiws`,
+the settings under `/etc/aiws`, nginx, PHP, the firewall, two starting tabs, the timers and a sandbox check. It
+ends by printing the first-run link. Installing again updates in place and keeps your accounts, tabs, conversations
+and settings. A rerun with no options keeps the choices of the earlier run. If you change the way in (for example
+from `--tls off` to `--behind-proxy`), the installer prints what changed. See [Updating](#updating).
+
+The full operations guide, with every option, path and helper, is [server/README.md](server/README.md).
+
+## First run
+
+The installer prints a setup link. It is valid for 60 minutes and works once.
+
+1. Choose a user name: 3 to 32 characters, letters, digits, dot, underscore or hyphen.
+2. Choose a password of at least 12 characters. It must not be your user name or one of the most common passwords.
+3. Creating the account signs you in.
+4. Optionally, turn on the authenticator app in **Account**. The page shows the secret, checks one code, and then
+   shows ten one-time recovery codes once. Keep them somewhere safe.
+
+If the link has run out, or you closed it, run `aiws-setup-link` as root on the server. It makes a new link and
+cancels the older ones. It works only while no account exists.
+
+A fresh install has two tabs, **Work** and **Personal**.
+
+## Signing in to the site
+
+- **The sign-in page** asks for your user name and password, and has a code field for the authenticator app or a
+  recovery code. The field is always shown. It is optional unless the authenticator app is turned on; then a sign-in
+  without a valid code is refused. The page does not say whether the second factor is on.
+- **Wrong tries.** After 5 failed sign-ins from one address, whatever the user name, that address waits 30 seconds. Each
+  further failure doubles the wait, up to 15 minutes. A successful sign-in clears it. Other addresses are not affected.
+- **Per address.** An address gets 10 tries in 15 minutes.
+- **The account.** The account as a whole takes 25 password checks a minute, from all addresses together. This is a
+  rate cap, not a lock: it slows a guesser without shutting you out. A browser that has signed in before (it keeps a
+  device cookie for 400 days) has its own share of 5 checks a minute on top, so you can still get in while someone
+  hammers the name.
+- **The same message every time.** A refused sign-in, and a sign-in made while an address is waiting, show the same
+  "Sign-in failed" message. The page does not show a wait time.
+- **Sensitive changes** ask for the password again if you have not entered it in the last 10 minutes: changing the
+  password, changing the second factor, and removing a tab.
+
+Single sign-on, with any OpenID Connect provider, is set up in the settings file. See [Configuration](#configuration).
+
+## Tabs
+
+A tab is a workspace with its own conversations, files, AI sign-ins, servers and network rules. Use tabs to
+separate areas of your life or work. There can be at most 12.
+
+Open **Tabs** in the left dock to:
+
+- **Add** a tab: give it a title (1 to 24 characters) and an icon. The icon is one of the twelve the page offers.
+  The page creates its Linux user, its folders, its network and its runner, and waits until the runner answers.
+- **Rename** a tab or change its icon. Its identifier does not change.
+- **Reorder** the tabs.
+- **Remove** a tab. You type the tab's title to confirm, and in password mode you enter your password again. A
+  tab that is busy cannot be removed; stop its work first. The tab's home folder (its conversations, projects and
+  the AIs' sign-ins) is moved to `/var/lib/aiws/removed/`, where it stays until you delete it by hand.
+
+The identifier of a tab is made from its title. Names the site uses for itself (such as `login`, `api`, `account`,
+`tabs`) cannot be used. A removed tab's network number is not handed out again soon, so a new tab does not take the
+place of a removed one at once.
+
+## Signing the AIs in
+
+Each tab signs in to each AI once. Open **AI connections** in the left column of a tab and choose **Sign in** for
+an AI:
+
+1. The page shows the sign-in link that the vendor's own program prints. Only links on that vendor's own sign-in
+   site are shown. Open the link in your own browser and sign in there.
+2. Some vendors show a short code to type at their site. The page shows it; type it at the vendor.
+3. If the program asks a question, answer it on the page. The answer goes to the program and is not stored, logged
+   or shown again.
+
+If the program prints no link the page recognises within a minute, the sign-in ends and the page says so. It then
+points you to `ai-login` in a terminal on the server (see below).
+
+A sign-in ends by itself after 15 minutes. While an AI is signing in or out, a message to that AI is refused until
+the sign-in is finished. When a sign-in is done, the AI's status and usage limits are read again. **Sign out** ends
+that AI's login in this tab through the program's own sign-out.
+
+As root, the same can be done from a terminal with `ai-login <tab> claude`, `ai-login <tab> chatgpt` and
+`ai-login <tab> gemini`, or `ai-login-all` for every missing sign-in.
+
+## Conversations
+
+Start a conversation with **New conversation**. Choose the mode and the AIs:
+
+- **Solo** uses one AI.
+- **Round table** lets two or more AIs take turns for one to five rounds. Each AI reads the replies before it.
+- **Compare** asks every AI at the same time, each without seeing the others. The first AI then writes the merged
+  answer.
+- **Lead** gives the work to the first AI. It may ask the others for advice, and their answers appear in the
+  conversation.
+
+You can stop an answer at any time. Conversations can be archived, renamed and searched.
+
+**Approvals.** When an AI wants to run a command or change a file, the request waits for your answer. The request
+shows everything that will happen, word for word. Approve it or refuse it.
+
+**Bypass.** The **Bypass** switch in the header lets an AI do what its box allows without asking. It is off for
+every new conversation. Read [Security](#security) before you turn it on. Bypass does not widen the box.
+
+## Files and projects
+
+The **Files** view shows the projects and the conversations' folders. A project is a folder that several
+conversations can share. A conversation can also have its own folder, which holds the files it has been given.
+
+You can upload files and whole folders, make folders, move, copy, rename, trash and restore, search by name, download
+a folder as a zip, view PDFs and images, and edit text files up to 2 MB. Changes are refused while an AI is writing
+in that folder.
+
+## Servers
+
+Use **Servers** in the header to let the AIs reach machines over SSH.
+
+1. Add a server with a name (lower-case letters, digits and hyphens, up to 32), its address, port and user, an optional
+   jump server, and a note for the AIs.
+2. The page makes a new key for that server and shows its public line. Put that line in the server's
+   `authorized_keys` for the user.
+3. The page reads the server's host key and shows its fingerprint. Confirm it. If the host key later changes, the
+   server is marked failed until you confirm the new fingerprint.
+4. Connect the server to a conversation. The AI then uses `ssh <name>`.
+
+The private key never enters an AI's box: the runner holds it in an agent for the turn. When the address changes, the
+server must be confirmed again. Connecting a server to a conversation while Bypass is on asks you to confirm both.
+
+## MCP servers and skills
+
+**MCP servers** extend what the AIs can do. Open **MCP servers** in the left column to:
+
+- add a server by its command and arguments, or by its URL, or import the usual `{"mcpServers": {...}}` JSON;
+- search the public MCP registry;
+- **check** a server: the runner starts it, or calls its URL, and lists its tools;
+- sign in to a server that needs OAuth. You sign in once, and all three AIs use that login.
+
+Only servers that are switched on and have passed their check are used. A stdio server runs inside the AI's box
+with memory and time limits, its own process namespace and a rebuilt environment. The page shows the names of the
+environment variables and headers a server uses, never their values.
+
+**Skills** are folders with a `SKILL.md` file that explains a task and may include scripts and other files. Write
+one on the page, or import a zip file (up to 50 MB) or a folder from a public GitHub repository. An imported skill is
+off until you have looked at it and turned it on. A message that starts with `/skill-name` calls the skill.
+
+Only treat skills and MCP servers from people you trust as code: they run with the AI's permissions inside its box.
+
+## Optional tools: Blender and the Craft apps
+
+These are off by default. Add them to the installer:
+
+- `--with-blender` installs Blender 5.3.1, without a window, with an MCP server for the AIs. The installer downloads
+  the official Linux build from Blender's release server and checks it against a SHA-256 value pinned in the
+  installer. The AIs can model, edit `.blend` files in the working folder and render small previews. One job runs at a
+  time on the server.
+- `--with-craft` installs the 17 Craft apps made by ArtCraft (for example PhotoCraft, WordCraft and DeckCraft) as
+  tools. The installer takes the newest release of each app from ArtCraft's releases on GitHub (the `storytold`
+  organisation), checks its signature against ArtCraft's release key, and installs it only when the check passes. The
+  key's fingerprint is the one ArtCraft publishes on its Linux download page. The Craft installer works on 64-bit
+  Intel and AMD Linux only. Each app runs its own command-line program as its MCP server.
+
+Both are third-party programs. Each keeps its own licence and terms, and AI DevHub does not include them. They are
+installed and updated by their own nightly steps.
+
+Without the option, Blender and the Craft apps are listed as "Not installed on this server".
+
+## Updating
+
+Update the code by getting the new version and running the installer again with the same options. Without options the
+installer keeps what the earlier run chose.
+
+```
+cd ai-devhub
+git pull
+bash server/install.sh
+```
+
+Running the installer again never changes accounts, tabs, conversations or settings. A runner is restarted only when its
+code changed and it is not busy; if a conversation is running, the installer says so and leaves that runner alone.
+`AIWS_RESTART=1` restarts idle runners anyway, and `AIWS_RESTART=force` restarts busy ones too.
+
+The vendor programs (Claude Code, Codex CLI and Antigravity CLI) are updated every night. This is on unless you set
+`AIWS_CLI_UPDATE=off`. Each new version is put beside the old one, checked in a separate account with no network, and
+switched in only when the check passes and no turn is running. The status is in `/var/lib/aiws/cli-status.json`, and
+the page shows any failed update. `server/update-cli.sh rollback <name>` switches a program back to its previous version.
+
+## Backup
+
+Every night at 03:30, `aiws-backup` copies each tab's data to `/var/backups/aiws/<date>/`: the SQLite data as SQL dumps,
+the conversations' folders and the projects. The sign-in logins and the keyring are not included, so after a restore you sign
+the AIs in again. Seven nights are kept, and nothing is written when less than 5 GB would stay free.
+
+The backup is a set of plain files, readable by root only. It is not encrypted and it is on the same server. Copy it to a
+place you control if you need a backup that survives the server. The restore steps are in
+[server/README.md](server/README.md#backups-and-restore).
+
+## Recovery
+
+**Lost password.** As root on the server, run:
+
+```
+aiws-reset-password
+```
+
+On a terminal it asks for the new password twice. Every session ends. This is the only way back in.
+
+**Lost the authenticator app and the recovery codes.** Run `aiws-reset-password --disable-2fa`. It sets the
+password and switches the second factor off.
+
+**Lost the setup link.** While no account exists, `aiws-setup-link` prints a new one and cancels the older ones.
+
+## Configuration
+
+The site's settings are in `/etc/aiws/site.php`. Every setting, its default, and the other files under `/etc/aiws` are in
+[docs/configuration.md](docs/configuration.md).
+
+## Limits and caveats
+
+- **One person per install.** With the password sign-in there is one owner account and no roles or sharing between people.
+- **Debian 13 only.** The installer is written for that system and no other.
+- **HTTPS is required for sign-in.** The site's cookies are always marked `Secure`, so the site works only over
+  HTTPS. Over plain HTTP, including on localhost, every page answers with an "HTTPS required" message. Use
+  `--tls certbot` or `--behind-proxy`. `--tls off` is only for checking an install.
+- **The AIs depend on the vendor programs.** A change in a vendor's program, its models or its limits can break a
+  feature until the nightly update or a new AI DevHub version fixes it. Model lists and limits are what the vendor
+  reports.
+- **Usage is your subscription's usage.** Limits, rate limits and terms belong to the vendors.
+- **The sandbox is strong, not perfect.** Each AI runs inside a box built on the Linux kernel, bubblewrap and nftables.
+  Bypass, skills and MCP servers all run code with the permissions the box gives them. Keep the server updated.
+- **Memory.** Each runner is capped at 4 GB. A Blender job may use up to 3 GB, one at a time for the whole server.
+- **Removed tabs are kept.** Removing a tab moves its folder aside; it is not deleted until you delete it.
+- **The backup is not encrypted** and stays on the server unless you copy it elsewhere.
+- **Containers** need the conditions described under [Requirements](#requirements).
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the security model, approvals and Bypass, the sign-in, and how to report a
+problem privately.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): the parts, and how a message travels.
+- [docs/configuration.md](docs/configuration.md): every setting and file under `/etc/aiws`.
+- [docs/reverse-proxy.md](docs/reverse-proxy.md): running behind your own reverse proxy.
+- [docs/troubleshooting.md](docs/troubleshooting.md): common problems and what to check.
+- [server/README.md](server/README.md): the operations guide.
+- [CONTRIBUTING.md](CONTRIBUTING.md): tests, code layout and how to make a change.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version.
+
+## Credits
+
+by Johan L. Vikinghost
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
+
+Copyright (c) 2026 Johan L. Vikinghost

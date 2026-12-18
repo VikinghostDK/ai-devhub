@@ -1,0 +1,14 @@
+[Unit]
+Description=AI DevHub: network namespace of tab %i (own loopback, filtered way out)
+Before=aiws@%i.service
+After=aiws-firewall.service
+Requires=aiws-firewall.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/aiws/server/bin/aiws-netns up %i
+ExecStop=/opt/aiws/server/bin/aiws-netns down %i
+
+[Install]
+WantedBy=multi-user.target

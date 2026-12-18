@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# aiws-tabs-setup: install.sh's tab step (root).
+#   No registry yet (a fresh install): the first two tabs, "Work" (case) and "Personal" (user), are
+#   made by aiws-tabd itself, exactly as the page adds a tab: user, home, projects folder, allow file,
+#   registry entry, firewall, namespace, runner.
+#   A registry already there (also one written by hand): it is kept as it is. Each tab in it gets what
+#   it lacks (its user, home and projects folder, the allow group, its allow file, its namespace unit
+#   enabled and started); what is already there is left alone. Runners are install.sh's business.
+# Test overrides: AIWS_ETC, AIWS_HOME_ROOT, AIWS_USER_PREFIX, AIWS_SYSTEMCTL, AIWS_ALLOW_GROUP, AIWS_TABD.
+set -euo pipefail
+HERE=$(dirname "$(readlink -f "$0")")
+. "$HERE/aiws-tabs-lib.sh"
+HOMES=${AIWS_HOME_ROOT:-/home}
+SYSTEMCTL=${AIWS_SYSTEMCTL:-systemctl}
+GROUP=${AIWS_ALLOW_GROUP:-aiws-allow}
+TABD=${AIWS_TABD:-$HERE/aiws-tabd}
+reg="$AIWS_ETC/tabs.json"
+
+if [ ! -e "$reg" ] && [ ! -L "$reg" ]; then
+  for first in 'Work case' 'Personal user'; do
+    read -r title icon <<<"$first"
+    ans=$(jq -cn --arg t "$title" --arg i "$icon" '{op: "add", title: $t, icon: $i}' | perl "$TABD" --local)
+    if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$ans"; then
+      echo "aiws-tabs-setup: the tab \"$title\" could not be made: $(jq -r '.message // .' <<<"$ans" 2>/dev/null || echo "$ans")" >&2
+      exit 1
+    fi
+    echo "  tab $(jq -r .tab.id <<<"$ans") \"$title\" made (network $(jq -r .tab.n <<<"$ans"))"
+  done
+  exit 0
+fi
+
+list=$(tabs_list)
+[ -n "$list" ] || { echo "  the registry lists no tabs (add one on the page)"; exit 0; }
+while read -r t n; do
+  u="$AIWS_USER_PREFIX$t"; h="$HOMES/$u"
+  if ! id "$u" >/dev/null 2>&1; then
+    useradd --create-home --home-dir "$h" --shell /usr/sbin/nologin --user-group "$u"
+    echo "  tab $t: user $u made"
+  fi
+  id -nG "$u" | tr ' ' '\n' | grep -qx "$GROUP" || usermod -aG "$GROUP" "$u"
+  [ -d "$h" ] && [ ! -L "$h" ] || { echo "aiws-tabs-setup: $h is missing or not a folder" >&2; exit 1; }
+  [ "$(stat -c '%U %a' "$h")" = "$u 700" ] || { chown "$u:$u" "$h"; chmod 0700 "$h"; }
+  [ -d "$h/projects" ] || install -d -o "$u" -g "$u" -m 0700 "$h/projects"
+  f="$AIWS_ETC/allow-$t"
+  [ -e "$f" ] || [ -L "$f" ] || printf '# Local-network addresses the %s tab may reach (one per line). Apply with: systemctl reload aiws-firewall\n' "$t" > "$f"
+  $SYSTEMCTL is-enabled -q "aiws-netns@$t.service" 2>/dev/null || $SYSTEMCTL enable -q "aiws-netns@$t.service"
+  $SYSTEMCTL is-active -q "aiws-netns@$t.service" 2>/dev/null || $SYSTEMCTL start "aiws-netns@$t.service"
+  echo "  tab $t (network $n): ok"
+done <<<"$list"

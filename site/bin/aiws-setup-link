@@ -1,0 +1,20 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+/**
+ * aiws-setup-link — prints a new first-run link (root, on the server). Valid 60 minutes, used up by the
+ * setup; any older link stops working. Only while no account exists: afterwards use aiws-reset-password.
+ * Settings: AIWS_SITE_CONFIG or /etc/aiws/site.php.
+ */
+
+require __DIR__ . '/cli-common.php';
+
+if (aiws_auth_mode() !== 'password') cli_fail("this install signs in with single sign-on ('auth' => 'oidc'); there is no setup link");
+$problem = aiws_config_problem();
+if ($problem !== null) cli_fail($problem);
+cli_become_site();
+if (aiws_account()) cli_fail('an account exists already. To set a new password, use aiws-reset-password.');
+$token = aiws_setup_token_new();
+echo rtrim(aiws_config()['site_url'], '/') . '/setup?token=' . $token . "\n";
+fwrite(STDERR, "Open this link within 60 minutes to create the account. It works once. If it runs out, run aiws-setup-link again for a new one.\n");

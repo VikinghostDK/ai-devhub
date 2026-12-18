@@ -1,0 +1,12 @@
+# Nightly: newest claude, codex and agy side by side in /opt/ai-cli, checked in the real box by an
+# unprivileged user, switched only when the check passes and no turn runs. See server/update-cli.sh.
+[Unit]
+Description=AI DevHub: update the vendor programs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/aiws/server/update-cli.sh update
+TimeoutStartSec=4h
+Nice=10

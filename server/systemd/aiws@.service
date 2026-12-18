@@ -1,0 +1,81 @@
+# One runner per tab: aiws@<tab id>, for every tab in /etc/aiws/tabs.json (aiws-tabd enables and starts it).
+# install.sh also builds aiws-check@.service from this file (same hardening, a bubblewrap test as
+# ExecStart), so any change here is tested against `bwrap --unshare-all --share-net` on the next install.
+[Unit]
+Description=AI DevHub runner (tab %i)
+After=network-online.target aiws-firewall.service aiws-netns@%i.service
+Wants=network-online.target
+Requires=aiws-firewall.service aiws-netns@%i.service
+
+[Service]
+Type=simple
+User=ai-%i
+Group=ai-%i
+WorkingDirectory=/home/ai-%i
+# Its own network namespace (aiws-netns@): loopback and abstract sockets are not shared with another
+# tab, and the way out is filtered by interface in aiws-firewall.
+NetworkNamespacePath=/run/netns/aiws-%i
+Environment=AIWS_CATEGORY=%i AIWS_HOME=/home/ai-%i AIWS_SOCKET=/run/aiws/%i/http.sock AIWS_TABS=%d/tabs.json
+Environment=HOME=/home/ai-%i USER=ai-%i LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin
+Environment=DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=true
+# Firewall openings for connected servers: the helper's client, without sudo (NoNewPrivileges stays on).
+Environment='AIWS_ALLOW_CMD=["/usr/local/sbin/aiws-allow"]'
+# The socket folder belongs to the runner, group www-data (setgid), so PHP and nginx may connect and nobody
+# else. Not RuntimeDirectory=: systemd would chown it back to the runner's own group on every start.
+# The folder stays while the tab exists (only the socket goes when the runner stops), so nginx can tell a
+# tab whose runner is down (502) from one that does not exist (404); aiws-tabd removes it with the tab.
+ExecStartPre=+/usr/bin/install -d -o ai-%i -g www-data -m 2750 /run/aiws/%i
+# The tab registry, handed to the runner by systemd as a credential (/etc/aiws is not open to the tabs,
+# nor to their AIs' boxes, and root never writes into a folder the runner owns): it spaces the runners'
+# first refresh by the tab's number, which never changes while the tab exists.
+LoadCredential=tabs.json:/etc/aiws/tabs.json
+ExecStopPost=+/bin/rm -f /run/aiws/%i/http.sock
+ExecStart=/usr/bin/node /opt/aiws/runner/src/main.ts
+UMask=0007
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=mixed
+# One Blender job (installed with --with-blender) may use 3 GB (one at a time on the whole server). Over the cap the kernel kills the
+# largest process, and MCP servers and Blender carry oom_score_adj 1000, so it is they that go. OOMPolicy
+# must be continue: systemd's default (stop) would stop the whole runner when any process here is killed.
+# No MemoryHigh: measured, a job past it is throttled into a crawl just under the cap for minutes
+# instead of being killed.
+MemoryHigh=infinity
+MemoryMax=4G
+MemorySwapMax=0
+OOMPolicy=continue
+TasksMax=1024
+LimitNOFILE=8192
+
+# --- hardening: every line here was tested to leave `bwrap --unshare-all --share-net` working (aiws-check@) ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/ai-%i
+ReadWritePaths=/home/ai-%i -/run/aiws/%i
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+KeyringMode=private
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Left out on purpose, each measured to break the nested sandbox or Node:
+#   PrivateDevices      bwrap: Can't mount proc on /proc: Operation not permitted
+#   RestrictSUIDSGID    bwrap: Can't open source /usr: Function not implemented (blocks the mount API)
+#   RestrictNamespaces  bwrap: No permissions to create a new namespace
+#   SystemCallFilter=@system-service   bwrap is killed (mount, pivot_root, unshare)
+#   ProcSubset=pid      bwrap: Can't read /proc/sys/kernel/overflowuid
+#   MemoryDenyWriteExecute              Node's JIT
+
+[Install]
+WantedBy=multi-user.target

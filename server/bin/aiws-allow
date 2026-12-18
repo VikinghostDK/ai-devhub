@@ -1,0 +1,18 @@
+#!/usr/bin/perl
+# aiws-allow <open|close> <tab id> <IPv4> <port>
+# The runner's way to open one local-network address and port for its own tab. It only passes the
+# request to aiws-allowd (root, socket-activated), which checks everything again and knows the caller
+# from the socket itself, so this client needs no privileges and no sudo (NoNewPrivileges stays on).
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+@ARGV == 4 or do { print STDERR "usage: aiws-allow <open|close> <tab id> <IPv4> <port>\n"; exit 2 };
+for (@ARGV) { if (/[^A-Za-z0-9.-]/ || length > 40) { print STDERR "aiws-allow: refused: unexpected characters\n"; exit 2 } }
+my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM(), Peer => '/run/aiws-allow.sock')
+  or do { print STDERR "aiws-allow: the helper is not reachable: $!\n"; exit 3 };
+print $s join(' ', @ARGV), "\n";
+$s->shutdown(1);
+my $answer = <$s> // "refused: no answer\n";
+if ($answer =~ /^ok/) { print $answer; exit 0 }
+print STDERR "aiws-allow: $answer";
+exit 1;

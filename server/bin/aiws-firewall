@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# aiws-firewall apply|show|remove — the nftables table "inet aiws", rebuilt from the tab registry
+# (/etc/aiws/tabs.json) on every apply: a tab added or removed at run time gets or loses its rules with
+# `systemctl reload aiws-firewall`, which aiws-tabd does.
+#   Output: each tab's user ai-<id> (and everything it starts, sandboxes included) may reach the internet
+#   and the DNS servers in /etc/resolv.conf, but not 10/8, 172.16/12, 192.168/16, link-local, CGNAT,
+#   loopback or private IPv6, except addresses listed in /etc/aiws/allow-<id>.
+#   Forward: each tab's own network namespace (aiws-netns) leaves through its veth, filtered the same way by
+#   interface; never from one tab to another.
+#   Input: nothing at all from a tab's interface (a tab never reaches this machine: not sshd, not nginx,
+#   not anything else; its DNS goes through forward to the resolvers in /etc/resolv.conf). Then SSH from
+#   /etc/aiws/ssh-from, HTTP and HTTPS from /etc/aiws/http-from; everything else dropped.
+set -euo pipefail
+ETC=${AIWS_ETC:-/etc/aiws}
+TABLE=${AIWS_FW_TABLE:-aiws}              # test overrides, with AIWS_NETNS_PREFIX and AIWS_NET_BASE
+PREFIX=${AIWS_NETNS_PREFIX:-aiws-}
+BASE=${AIWS_NET_BASE:-10.88}
+. "$(dirname "$(readlink -f "$0")")/aiws-tabs-lib.sh"
+
+v4() { grep -Eo '^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$' || true; }
+v6() { grep -Eio '^[0-9a-f:]+:[0-9a-f:]*(/[0-9]{1,3})?$' || true; }
+entries() { # file -> whole addresses or networks: lines with one word (comments and blanks dropped)
+  [ -f "$1" ] && [ ! -L "$1" ] && sed -e 's/#.*//' "$1" | awk 'NF == 1 {print $1}' || true
+}
+ports() { # file -> "address . port" for lines "address port" (written by aiws-allow)
+  [ -f "$1" ] && [ ! -L "$1" ] && sed -e 's/#.*//' "$1" | awk 'NF == 2 && $1 ~ /^[0-9]+(\.[0-9]+){3}$/ && $2 ~ /^[0-9]+$/ && $2 >= 1 && $2 <= 65535 {print $1 " . " $2}' | sort -u || true
+}
+set_block() { # name type elements...
+  local name=$1 type=$2; shift 2
+  printf '  set %s { type %s; flags interval; auto-merge;' "$name" "$type"
+  if [ $# -gt 0 ]; then local IFS=,; printf ' elements = { %s }' "$*"; fi
+  printf ' }\n'
+}
+
+render() {
+  local list id n s users="" dns4 dns6 http4 http6 ssh4 ssh6
+  list=$(tabs_list)
+  # Only tabs whose user exists get rules (a user is made before its tab is written down).
+  local tabs=()
+  while read -r id n; do
+    [ -n "$id" ] || continue
+    id "$AIWS_USER_PREFIX$id" >/dev/null 2>&1 || continue
+    tabs+=("$id $n"); users+="\"$AIWS_USER_PREFIX$id\", "
+  done <<<"$list"
+  users=${users%, }
+  dns4=$(awk '/^nameserver/ {print $2}' /etc/resolv.conf | v4 | sort -u | xargs)
+  dns6=$(awk '/^nameserver/ {print $2}' /etc/resolv.conf | v6 | sort -u | xargs)
+  http4=$(entries "$ETC/http-from" | v4 | xargs); http6=$(entries "$ETC/http-from" | v6 | xargs)
+  ssh4=$(entries "$ETC/ssh-from" | v4 | xargs); ssh6=$(entries "$ETC/ssh-from" | v6 | xargs)
+  echo "table inet $TABLE {}"
+  echo "delete table inet $TABLE"
+  echo "table inet $TABLE {"
+  set_block private4 ipv4_addr 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4
+  set_block private6 ipv6_addr ::1/128 fc00::/7 fe80::/10 ff00::/8
+  set_block dns4 ipv4_addr $dns4
+  set_block dns6 ipv6_addr $dns6
+  set_block http4 ipv4_addr $http4
+  set_block http6 ipv6_addr $http6
+  set_block ssh4 ipv4_addr $ssh4
+  set_block ssh6 ipv6_addr $ssh6
+  for t in "${tabs[@]}"; do
+    read -r id n <<<"$t"; s=$(tab_setname "$id")
+    set_block "allow_${s}4" ipv4_addr $(entries "$ETC/allow-$id" | v4 | xargs)
+    set_block "allow_${s}6" ipv6_addr $(entries "$ETC/allow-$id" | v6 | xargs)
+    printf '  set allowp_%s { type ipv4_addr . inet_service;' "$s"
+    elems=$(ports "$ETC/allow-$id" | paste -sd, -)
+    [ -n "$elems" ] && printf ' elements = { %s }' "$elems"
+    printf ' }\n'
+  done
+  cat <<NFT
+  chain output {
+    type filter hook output priority filter; policy accept;
+NFT
+  # The nightly updater's throwaway accounts, before anything else:
+  #   aiws-clicheck runs the unverified candidate for its check, which needs no network: none at all.
+  #   aiws-cliupd downloads: DNS and the internet, never the local network, this machine's loopback
+  #   services or a tab's namespace (10.88/16 is in private4).
+  if id aiws-clicheck >/dev/null 2>&1; then
+    echo '    meta skuid "aiws-clicheck" counter reject'
+  fi
+  if id aiws-cliupd >/dev/null 2>&1; then
+    echo '    meta skuid "aiws-cliupd" ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept'
+    echo '    meta skuid "aiws-cliupd" ip daddr @private4 counter reject with icmp type admin-prohibited'
+    echo '    meta skuid "aiws-cliupd" ip6 daddr @private6 counter reject with icmpv6 type admin-prohibited'
+  fi
+  if [ -n "$users" ]; then
+    echo "    meta skuid != { $users } accept"
+    echo "    ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept"
+    echo "    ip6 daddr @dns6 meta l4proto { tcp, udp } th dport 53 accept"
+    for t in "${tabs[@]}"; do
+      read -r id n <<<"$t"; s=$(tab_setname "$id")
+      echo "    meta skuid \"$AIWS_USER_PREFIX$id\" ip daddr @allow_${s}4 accept"
+      echo "    meta skuid \"$AIWS_USER_PREFIX$id\" ip6 daddr @allow_${s}6 accept"
+      echo "    meta skuid \"$AIWS_USER_PREFIX$id\" meta l4proto { tcp, udp } ip daddr . th dport @allowp_${s} accept"
+    done
+    # Only the tab users' own packets: a packet the kernel makes itself (a reset for a closed port) has no
+    # owner, and must not be caught here.
+    echo "    meta skuid { $users } ip daddr @private4 counter reject with icmp type admin-prohibited"
+    echo "    meta skuid { $users } ip6 daddr @private6 counter reject with icmpv6 type admin-prohibited"
+  fi
+  echo "  }"
+  # The tabs' own namespaces (aiws-netns): what leaves through their veth is filtered here.
+  echo "  chain forward {"
+  echo "    type filter hook forward priority filter; policy drop;"
+  echo "    ct state established,related accept"
+  echo "    ct state invalid drop"
+  # Never from one tab to another, before any allow rule, whatever an allow entry or an opening says:
+  # by interface, and by address for anything addressed to the tabs' networks.
+  echo "    iifname \"$PREFIX*\" oifname \"$PREFIX*\" counter drop"
+  echo "    iifname \"$PREFIX*\" ip daddr $BASE.0.0/16 counter reject with icmp type admin-prohibited"
+  for t in "${tabs[@]}"; do
+    read -r id n <<<"$t"; s=$(tab_setname "$id")
+    i="\"$(tab_ifname "$id" "$n")\""
+    echo "    iifname $i ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 accept"
+    echo "    iifname $i ip daddr @allow_${s}4 accept"
+    echo "    iifname $i meta l4proto { tcp, udp } ip daddr . th dport @allowp_${s} accept"
+  done
+  echo "    iifname \"$PREFIX*\" ip daddr @private4 counter reject with icmp type admin-prohibited"
+  echo "    iifname \"$PREFIX*\" oifname != \"$PREFIX*\" meta nfproto ipv4 accept"
+  echo "    counter"
+  echo "  }"
+  echo "  chain postrouting {"
+  echo "    type nat hook postrouting priority srcnat;"
+  echo "    ip saddr $BASE.0.0/16 oifname != \"$PREFIX*\" masquerade"
+  echo "  }"
+  cat <<NFT
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+    iifname "$PREFIX*" counter drop
+    ip saddr @ssh4 tcp dport 22 accept
+    ip6 saddr @ssh6 tcp dport 22 accept
+    ip saddr @http4 tcp dport { 80, 443 } accept
+    ip6 saddr @http6 tcp dport { 80, 443 } accept
+    meta l4proto icmp accept
+    meta l4proto ipv6-icmp accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    counter
+  }
+}
+NFT
+}
+
+case "${1:-}" in
+  show) render ;;
+  apply)
+    # /etc/aiws is install.sh's (root:www-data 0750): never made or loosened here.
+    [ -d "$ETC" ] || { echo "aiws-firewall: $ETC is missing; run install.sh" >&2; exit 1; }
+    # Written once, when missing (install.sh writes them from its options first): SSH from anywhere, so a
+    # machine reached over the internet is never locked out; HTTP from nobody until install.sh says who.
+    (umask 022
+     [ -f "$ETC/ssh-from" ] || printf '# Who may reach SSH (port 22): one address or network per line.\n0.0.0.0/0\n::/0\n' > "$ETC/ssh-from"
+     [ -f "$ETC/http-from" ] || printf '# Who may reach nginx (ports 80 and 443): one address or network per line.\n' > "$ETC/http-from")
+    f=$(mktemp); trap 'rm -f "$f"' EXIT
+    render > "$f"
+    nft -c -f "$f"
+    nft -f "$f"
+    echo "aiws-firewall: applied" ;;
+  remove) nft delete table inet "$TABLE" 2>/dev/null || true; echo "aiws-firewall: removed" ;;
+  *) echo "usage: aiws-firewall apply|show|remove" >&2; exit 2 ;;
+esac

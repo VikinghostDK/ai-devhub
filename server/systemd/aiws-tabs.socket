@@ -1,0 +1,13 @@
+[Unit]
+Description=AI DevHub: add, rename, order and remove tabs (socket)
+
+[Socket]
+ListenStream=/run/aiws-tabs.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

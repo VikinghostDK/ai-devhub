@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# ExecStart of aiws-check@.service: runs under exactly the runner unit's hardening and proves that the
+# runner can still build its own bubblewrap sandbox there (all namespaces unshared, network shared).
+set -eu
+bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --ro-bind /etc /etc --proc /proc --dev /dev --tmpfs /tmp --tmpfs /home --tmpfs /run \
+  --unshare-all --share-net --die-with-parent --clearenv --setenv PATH /usr/bin \
+  /bin/sh -c 'test -r /proc/self/status && test -c /dev/null && [ "$(ls -A /home)" = "" ] && echo "sandbox ok: pid $$, uid $(id -u)"'
+# The runner itself must not see other tabs or the site's state.
+for other in /home/ai-*; do
+  [ "$other" = "$HOME" ] && continue
+  if ls "$other" >/dev/null 2>&1; then echo "FAIL: $other is visible"; exit 1; fi
+done
+if ls /var/lib/aiws/site >/dev/null 2>&1; then echo "FAIL: the site's state is readable"; exit 1; fi
+echo "isolation ok"
+# A per-turn ssh-agent in the runner's run folder (AIWS_RUN_DIR, default $HOME/run), under this unit's
+# umask and hardening, reached from inside a box through a bind of its socket.
+install -d -m 0700 "$HOME/run"
+sock="$HOME/run/check-agent.$$.sock"
+eval "$(ssh-agent -a "$sock" -s)" >/dev/null
+rc=0
+bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc \
+  --proc /proc --dev /dev --tmpfs /tmp --tmpfs /home --tmpfs /run --bind "$sock" /run/agent.sock \
+  --unshare-all --share-net --die-with-parent --clearenv --setenv PATH /usr/bin --setenv SSH_AUTH_SOCK /run/agent.sock \
+  ssh-add -l >/dev/null 2>&1 || rc=$?
+# Only the agent this script started: a plain positive number, never 1 or this shell.
+[[ ${SSH_AGENT_PID:-} =~ ^[1-9][0-9]*$ ]] && [ "$SSH_AGENT_PID" -ne 1 ] && [ "$SSH_AGENT_PID" -ne $$ ] && kill "$SSH_AGENT_PID"; rm -f "$sock"
+# ssh-add -l: 1 means "the agent answered and holds no keys", 2 would mean it could not be reached.
+[ "$rc" -eq 1 ] && echo "ssh-agent ok" || { echo "FAIL: ssh-agent from inside the box (ssh-add -l gave $rc)"; exit 1; }
+# The firewall helper must be reachable from here, exactly as the runner calls it (AIWS_ALLOW_CMD).
+# Closing an opening that does not exist changes nothing.
+if /usr/local/sbin/aiws-allow close "${USER#ai-}" 172.31.255.20 9 >/dev/null; then echo "allow helper ok"; else echo "FAIL: the allow helper is not reachable from the runner unit"; exit 1; fi
+# The nightly CLI update's status must be readable from the runner unit.
+if [ -e /var/lib/aiws/cli-status.json ]; then
+  if [ -r /var/lib/aiws/cli-status.json ]; then echo "cli status ok"; else echo "FAIL: /var/lib/aiws/cli-status.json is not readable here"; exit 1; fi
+fi

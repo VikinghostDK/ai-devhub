@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# ai-login-all: walks through every AI sign-in that is still missing, one after the other.
+# Each one is the vendor's own sign-in (through ai-login); only the owner can approve it.
+# Order: all of Claude, then all of ChatGPT, then all of Gemini, so the browser stays signed in between them.
+set -uo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "ai-login-all: run it as root" >&2; exit 1; }
+. "$(dirname "$(readlink -f "$0")")/aiws-tabs-lib.sh"
+mapfile -t cats < <(tabs_list | cut -d' ' -f1); ais=(claude chatgpt gemini)
+[ ${#cats[@]} -gt 0 ] || { echo "ai-login-all: there are no tabs" >&2; exit 1; }
+name() { case "$1" in claude) echo Claude ;; chatgpt) echo ChatGPT ;; gemini) echo Gemini ;; esac; }
+signed_in() { # tab ai -> 0 when the runner says so
+  curl -s --max-time 90 -X POST -H 'Content-Type: application/json' -d '{}' --unix-socket "/run/aiws/$1/http.sock" http://runner/state/refresh 2>/dev/null |
+    jq -e --arg p "$2" '.providers[] | select(.id == $p) | .signedIn' >/dev/null 2>&1
+}
+todo=()
+echo "Checking what is signed in already..."
+for ai in "${ais[@]}"; do for c in "${cats[@]}"; do signed_in "$c" "$ai" || todo+=("$c $ai"); done; done
+if [ ${#todo[@]} -eq 0 ]; then echo "Everything is signed in: every tab, all three AIs."; exit 0; fi
+echo "${#todo[@]} sign-ins to go."
+n=0
+for item in "${todo[@]}"; do
+  set -- $item; n=$((n + 1))
+  printf '\n\033[1m=== %d of %d: %s for %s ===\033[0m\n' "$n" "${#todo[@]}" "$(name "$2")" "$1"
+  case "$2" in
+    claude)  echo "Open the link, approve, then paste the code it shows here." ;;
+    chatgpt) echo "Open the link and type in the code shown below. Nothing to paste back." ;;
+    gemini)  echo "Open the link, choose the Google account to use, then paste the code here." ;;
+  esac
+  if /usr/local/sbin/ai-login "$1" "$2" && signed_in "$1" "$2"; then echo "OK: $(name "$2") is signed in for $1."
+  else
+    echo "That one did not go through."
+    read -r -p "Enter to go on with the next, or q to stop: " a || a=q
+    [ "$a" = q ] && break
+  fi
+done
+echo; echo "Now signed in:"
+for c in "${cats[@]}"; do line="  $c:"; for ai in "${ais[@]}"; do signed_in "$c" "$ai" && line="$line $(name "$ai")" || line="$line ($(name "$ai") missing)"; done; echo "$line"; done

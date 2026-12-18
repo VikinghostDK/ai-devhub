@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# ai-login <tab id> <claude|chatgpt|gemini>
+# The fallback to signing in from the page: runs the vendor's own sign-in as the tab's user, with exactly the settings the runner's adapters
+# use (runner/src/adapters/index.ts): Claude in ~/.claude (CLAUDE_CONFIG_DIR), ChatGPT in ~/.codex
+# (CODEX_HOME), Gemini in the tab's private keyring at ~/state/keyring/bus (settings in ~/.gemini).
+# Nothing here reads or copies a login. Self-update stays off.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/aiws-tabs-lib.sh"
+usage() { echo "usage: ai-login <tab id> <claude|chatgpt|gemini>   (tabs: $(tabs_list | cut -d' ' -f1 | xargs))" >&2; exit 2; }
+[ $# -eq 2 ] || usage
+[ "$(id -u)" -eq 0 ] || { echo "ai-login: run it as root" >&2; exit 1; }
+cat=$1; ai=$2
+tab_n "$cat" >/dev/null || usage
+user="ai-$cat"; home="/home/$user"
+case "$ai" in
+  claude)  cmd=(claude auth login --claudeai) ;;
+  chatgpt) cmd=(codex login --device-auth) ;;
+  gemini)  cmd=(agy login --no-browser) ;;
+  keyring-test)
+    # Only for server/tests/server-test.sh: stores a test secret the same way agy would store its login.
+    [ "${AIWS_LOGIN_TEST:-}" = 1 ] || usage
+    cmd=(secret-tool store --label=aiws-login-test aiws login-test) ;;
+  *) usage ;;
+esac
+id "$user" >/dev/null 2>&1 || { echo "ai-login: $user does not exist; run server/install.sh" >&2; exit 1; }
+[ -f /opt/aiws/runner/src/keyring.ts ] || { echo "ai-login: the runner is not installed" >&2; exit 1; }
+env_common=(env -i -C "$home" HOME="$home" USER="$user" LOGNAME="$user" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin
+  TERM="${TERM:-xterm-256color}" DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=true
+  CLAUDE_CONFIG_DIR="$home/.claude" CODEX_HOME="$home/.codex" NO_BROWSER=1)
+runuser -u "$user" -- mkdir -p -m 0700 "$home/.claude" "$home/.codex" "$home/.gemini" "$home/state"
+echo "Signing $user in: ${cmd[*]}"
+set +e
+case "$ai" in
+  gemini|keyring-test) runuser -u "$user" -- "${env_common[@]}" node /opt/aiws/server/bin/aiws-keyring-run.mjs "$home" -- "${cmd[@]}" ;;
+  *) runuser -u "$user" -- "${env_common[@]}" "${cmd[@]}" ;;
+esac
+code=$?
+set -e
+sock="/run/aiws/$cat/http.sock"
+if [ "$code" -eq 0 ] && [ -S "$sock" ]; then
+  # Let the running runner see the new sign-in.
+  curl -s -o /dev/null -X POST -H 'Content-Type: application/json' -d '{}' --unix-socket "$sock" http://runner/state/refresh || true
+fi
+exit "$code"

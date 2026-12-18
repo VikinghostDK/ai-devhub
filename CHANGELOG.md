@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to AI DevHub are listed here, newest first. The version numbers follow
+[Semantic Versioning](https://semver.org/).
+
+## 1.0.0
+
+The first public version.
+
+### Workspace
+
+- One chat with Claude, ChatGPT and Gemini, through the vendors' own command-line programs, unmodified.
+- Four modes per conversation: Solo, Round table (one to five rounds), Compare (answers side by side, then merged)
+  and Lead (one AI works and may ask the others for advice).
+- Approvals for commands and file changes, showing the complete action; a per-conversation Bypass switch.
+- Tabs: separate workspaces, each with its own Linux user, conversations, files, sign-ins and network rules; up to 12.
+  Added, renamed, reordered and removed on the page.
+- Projects and files: browse, upload (up to 2 GB per file), search, edit text, view PDFs and images, trash and restore,
+  zip download.
+- Servers over SSH: a key per server, pinned host keys, a key that never enters an AI's box.
+- MCP servers: add by command or URL, import `mcpServers` JSON, search the public registry, check before use, OAuth
+  sign-in once for all three AIs.
+- Skills: folders with `SKILL.md`, shared by all three AIs; written, imported from a zip or a public GitHub folder, and
+  off until turned on.
+- Images made by ChatGPT or Gemini, saved in the conversation's folder.
+- Models and usage limits as the vendors report them; activity view.
+- Signing the AIs in from the browser, with the vendor's own sign-in relayed and nothing stored. Only links on the
+  vendor's own sign-in site are shown.
+
+### Sign-in and security
+
+- One owner account with a password (Argon2id), throttled sign-in, an optional authenticator app with recovery codes,
+  a per-address and per-account throttle, and a first-run setup link that is valid for 60 minutes and works once.
+  The site refuses plain HTTP.
+- Optional single sign-on with any OpenID Connect provider.
+- Per-tab isolation: a Linux user, a network namespace and a bubblewrap sandbox for every AI turn; the firewall
+  keeps tabs away from each other, the local networks and the machine.
+- Root helpers for tabs and for firewall openings, each logged.
+- Recovery and password reset as root on the server (`aiws-reset-password`, `aiws-setup-link`).
+
+### Installation and operations
+
+- One installer for Debian 13: `--host`, one of `--tls certbot`, `--behind-proxy ADDRESS` or `--tls off` (a check only,
+  nobody can sign in over it), and `--with-blender` and `--with-craft`.
+  Running it again updates in place and keeps accounts, tabs, conversations and settings.
+- A sandbox check under the runner's own hardening before the install finishes.
+- Nightly update of the vendor programs in a separate, verified step, with rollback.
+- Nightly backup of each tab's data, kept for seven days.
+- Optional tools, off by default: Blender 5.3.1 without a window, and 17 Craft apps.

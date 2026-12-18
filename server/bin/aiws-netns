@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# aiws-netns up|down <tab id>: the tab's own network namespace (run by aiws-netns@.service, root).
+# Inside: its own loopback and abstract unix sockets (nothing shared with another tab), one veth to the
+# host with 10.88.<n>.2/30 (n: the tab's number in /etc/aiws/tabs.json), default route via the host end,
+# no IPv6. Out: the host forwards and masquerades it; aiws-firewall filters that path by interface: DNS,
+# the tab's allow list, never the local network or another tab, never this machine.
+# Works in an unprivileged LXC container and on a plain Debian machine (iproute2, nftables).
+# Test overrides: AIWS_NETNS_PREFIX (default "aiws-"), AIWS_NET_BASE (default "10.88"), AIWS_ETC.
+set -euo pipefail
+PREFIX=${AIWS_NETNS_PREFIX:-aiws-}
+BASE=${AIWS_NET_BASE:-10.88}
+. "$(dirname "$(readlink -f "$0")")/aiws-tabs-lib.sh"
+usage() { echo "usage: aiws-netns up|down <tab id>" >&2; exit 2; }
+verb=${1:-}; id=${2:-}
+# Connection tracking outlives a namespace: forget every connection of the tab's address, so nothing of an
+# earlier tab with this number is ever taken for "established" (needs the conntrack program).
+flush_ct() {
+  command -v conntrack >/dev/null || return 0
+  conntrack -D -s "$BASE.$1.2" >/dev/null 2>&1 || true
+  conntrack -D -d "$BASE.$1.2" >/dev/null 2>&1 || true
+}
+[[ $id =~ ^[a-z][a-z0-9-]{1,23}$ ]] || usage
+ns="$PREFIX$id"
+case "$verb" in
+  up)
+    n=$(tab_n "$id") || { echo "aiws-netns: $id is not in the tab registry" >&2; exit 1; }
+    # The peer is born in this namespace and renamed eth0 inside the tab's at once. Its name has an "_",
+    # which no tab id has, so it is never a host end (<prefix><id> or <prefix><n>).
+    host=$(tab_ifname "$id" "$n"); peer="${PREFIX}p_$n"
+    flush_ct "$n"
+    sysctl -qw net.ipv4.ip_forward=1
+    [ -e "/run/netns/$ns" ] || ip netns add "$ns"
+    if ! ip link show "$host" >/dev/null 2>&1; then
+      ip link del "$peer" 2>/dev/null || true      # left over from an earlier attempt
+      ip link add "$host" type veth peer name "$peer"
+      ip link set "$peer" netns "$ns"
+      ip -n "$ns" link set "$peer" name eth0
+    fi
+    ip addr replace "$BASE.$n.1/30" dev "$host"
+    ip link set "$host" up
+    ip netns exec "$ns" sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 || true
+    ip -n "$ns" link set lo up
+    ip -n "$ns" addr replace "$BASE.$n.2/30" dev eth0
+    ip -n "$ns" link set eth0 up
+    ip -n "$ns" route replace default via "$BASE.$n.1"
+    echo "aiws-netns: $ns up ($BASE.$n.2 via $host)" ;;
+  down)
+    # Deleting the namespace deletes its end of the veth, and with it the host end; the host end is also
+    # deleted by name when the registry still knows the tab.
+    if n=$(tab_n "$id"); then ip link del "$(tab_ifname "$id" "$n")" 2>/dev/null || true; fi
+    ip netns del "$ns" 2>/dev/null || true
+    [ -n "${n:-}" ] && flush_ct "$n"
+    echo "aiws-netns: $ns down" ;;
+  *) usage ;;
+esac

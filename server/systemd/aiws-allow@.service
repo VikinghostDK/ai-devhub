@@ -1,0 +1,29 @@
+[Unit]
+Description=AI DevHub: one firewall opening request
+After=aiws-firewall.service
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/perl /opt/aiws/server/bin/aiws-allowd
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/aiws /var/log/aiws
+# The lock, in a folder only root can reach (shared with aiws-tabd, which writes the registry under it).
+RuntimeDirectory=aiws-lock
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE
+SystemCallArchitectures=native
+TimeoutStartSec=20

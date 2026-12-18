@@ -1,0 +1,474 @@
+#!/usr/bin/perl
+# aiws-tabd: the tabs' root helper. One request per connection on /run/aiws-tabs.sock (aiws-tabs.socket,
+# Accept=yes, root): one JSON line in, one JSON line out, then the connection closes.
+#
+#   {"op":"list"}                                        -> {"ok":true,"tabs":[...]}
+#   {"op":"add","title":"Clients","icon":"users"}        -> {"ok":true,"tab":{...}}
+#   {"op":"rename","id":"clients","title":"..","icon":".."} -> {"ok":true,"tab":{...}}   (title or icon or both)
+#   {"op":"order","ids":["work","clients","personal"]}   -> {"ok":true,"tabs":[...]}
+#   {"op":"remove","id":"clients"}                       -> {"ok":true}
+#   any refusal or failure                               -> {"ok":false,"code":"..","message":"a plain sentence"}
+#   A tab: {"id","title","icon","n","order","created"}; lists are in the tabs' order.
+#
+# The peer's uid decides (the kernel's word, not the request's): only www-data (the site) and root are served.
+# The registry /etc/aiws/tabs.json (root:root 0644) is written only here, atomically, never through a link.
+# Adding makes the user ai-<id>, its home and projects folder, its allow file, the registry entry, the
+# firewall rules (a reload), its network namespace and its runner, and waits until the runner answers.
+# Removing refuses while the runner reports activity, then stops the runner and the namespace, drops the
+# registry entry and the allow file, reloads the firewall, MOVES the home to /var/lib/aiws/removed/<id>-<UTC
+# time> (never deletes it) and deletes the user. Every step is checked; a failed step undoes the ones before
+# it, so there is never a half-made or half-removed tab. Changes are serialised by a lock and logged (who,
+# what) to /var/log/aiws/tabs.log and the journal. No value from a request reaches a shell: every program
+# is run with an argument list, and the id of a new tab is made here from its title, never taken from the
+# request. `aiws-tabd --local` reads one request on stdin, for root only (install.sh).
+use strict;
+use warnings;
+use Socket qw(SOL_SOCKET SO_PEERCRED SOCK_STREAM);
+use Fcntl qw(:flock :mode O_WRONLY O_RDWR O_CREAT O_EXCL O_APPEND O_NOFOLLOW O_NONBLOCK);
+use Errno qw(EXDEV);
+use POSIX qw(strftime);
+use File::Path qw(remove_tree);
+use IO::Socket::UNIX;
+use JSON::PP;
+use B ();
+
+# Test overrides (set by the unit or a test, never by a request).
+my $ETC = $ENV{AIWS_ETC} || '/etc/aiws';
+my $REG = "$ETC/tabs.json";
+my $HOMES = $ENV{AIWS_HOME_ROOT} || '/home';
+my $REMOVED = $ENV{AIWS_REMOVED} || '/var/lib/aiws/removed';
+my $RUN = $ENV{AIWS_RUN} || '/run/aiws';
+my $LOG = $ENV{AIWS_TAB_LOG} || '/var/log/aiws/tabs.log';
+# The locks live in /run/aiws-lock (root 0700, the units' RuntimeDirectory), never in a folder others can write.
+my $LOCK = $ENV{AIWS_TAB_LOCK} || '/run/aiws-lock/tabs.lock';
+my $ALLOW_LOCK = $ENV{AIWS_ALLOW_LOCK} || '/run/aiws-lock/allow.lock';
+my $SYSTEMCTL = $ENV{AIWS_SYSTEMCTL} || 'systemctl';
+my $WAIT = ($ENV{AIWS_TAB_WAIT} // '') =~ /\A[0-9]{1,3}\z/ ? $ENV{AIWS_TAB_WAIT} : 60;
+my $UP = ($ENV{AIWS_USER_PREFIX} // '') =~ /\A[a-z][a-z0-9-]{0,7}\z/ ? $ENV{AIWS_USER_PREFIX} : 'ai-';
+my $NSP = ($ENV{AIWS_NETNS_PREFIX} // '') =~ /\A[a-z][a-z0-9-]{0,7}\z/ ? $ENV{AIWS_NETNS_PREFIX} : 'aiws-';
+my $ALLOW_GROUP = $ENV{AIWS_ALLOW_GROUP} || 'aiws-allow';
+my $MAX_TABS = 12;
+my $MAX_N = 250;
+my $ID_RE = qr/\A[a-z][a-z0-9-]{1,23}\z/;
+# Ids that would read as one of the site's own addresses (/api/<id>/...), so never a tab's. The site keeps
+# the same list (site/src/tabs.php): change both together.
+my %RESERVED = map { $_ => 1 } qw(account activity api app auth js live login logout mcp programs session setup signin signout static tabs);
+$ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+umask 022;
+binmode STDOUT;
+
+my $J = JSON::PP->new->utf8(1)->canonical(1);
+sub reply { print STDOUT $J->encode($_[0]), "\n"; close STDOUT; exit 0 }
+sub refuse { reply({ ok => JSON::PP::false, code => $_[0], message => $_[1] }) }
+
+# A root-only place: a folder owned by root that no one else may write to.
+sub root_dir_ok { my @st = lstat($_[0]); @st && S_ISDIR($st[2]) && $st[4] == 0 && !($st[2] & 022) }
+# Open a file of ours for root's own use: never through a link, only a plain file owned by root, in a
+# root-only folder (another user who owns the folder could swap the file between two writes).
+sub open_root_file {
+  my ($path, $flags, $mode) = @_;
+  (my $dir = $path) =~ s{/[^/]+\z}{};
+  return undef unless root_dir_ok($dir eq '' ? '/' : $dir);
+  # O_NONBLOCK: a FIFO put in its place cannot hold the open; fstat on the handle then refuses it.
+  sysopen(my $fh, $path, $flags | O_NOFOLLOW | O_NONBLOCK, $mode) or return undef;
+  my @st = stat($fh);
+  return undef unless @st && S_ISREG($st[2]) && $st[4] == 0 && $st[3] == 1;
+  return $fh;
+}
+# A text from a request (a title, an icon), as it goes into a log line: JSON-quoted, so it is one word
+# with no newline or control character, and at most 24 characters long anyway.
+sub qt { my $t = substr($_[0] // '', 0, 64); JSON::PP->new->ascii(1)->allow_nonref(1)->encode("$t") }
+my $who = 'unknown';
+sub note {
+  my ($msg) = @_;
+  $msg =~ s/[\x00-\x1f\x7f]/?/g;
+  $msg = substr($msg, 0, 400);
+  utf8::encode($msg);
+  system('logger', '-t', 'aiws-tabs', '--', "$who: $msg");
+  my $fh = open_root_file($LOG, O_WRONLY | O_APPEND | O_CREAT, 0640) or return;
+  syswrite($fh, sprintf("%s %s: %s\n", strftime('%Y-%m-%dT%H:%M:%SZ', gmtime), $who, $msg));
+  close $fh;
+}
+
+# Who is asking.
+if (@ARGV && $ARGV[0] eq '--local') {
+  refuse('not_allowed', 'Only root may run this.') unless $< == 0;
+  $who = 'root (local)';
+} else {
+  my $cred = getsockopt(STDIN, SOL_SOCKET, SO_PEERCRED) or refuse('not_allowed', 'The caller could not be identified.');
+  my (undef, $uid) = unpack('l l l', $cred);
+  $who = getpwuid($uid) // "uid $uid";
+  my $www = getpwnam('www-data');
+  unless ($uid == 0 || (defined $www && $uid == $www)) {
+    note('refused: not allowed to change tabs');
+    refuse('not_allowed', 'Only the site and root may change tabs.');
+  }
+}
+
+# One line, at most 4 KB.
+my $line = '';
+while (length($line) <= 4096 && index($line, "\n") < 0) {
+  my $got = sysread(STDIN, my $buf, 4097 - length($line));
+  last unless $got;
+  $line .= $buf;
+}
+refuse('bad_request', 'The request is too long.') if length($line) > 4096;
+$line =~ s/\n.*\z//s;
+refuse('bad_request', 'The request is empty.') if $line eq '';
+my $req = eval { $J->decode($line) };
+refuse('bad_request', 'The request is not a JSON object.') unless ref $req eq 'HASH';
+my $op = $req->{op};
+$op = '' unless defined $op && !ref $op;
+
+# --- the registry ---
+sub clean_title {
+  my ($t) = @_;
+  return undef if !defined $t || ref $t || !(B::svref_2object(\$t)->FLAGS & B::SVp_POK);   # a JSON string, not a number
+  $t =~ s/\A\s+|\s+\z//g;
+  return undef if $t eq '' || length($t) > 24 || $t =~ /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/;
+  return $t;
+}
+sub int_in { my ($v, $lo, $hi) = @_; defined $v && !ref $v && $v =~ /\A[0-9]{1,12}\z/ && $v >= $lo && $v <= $hi }
+# The last network number given out (kept in the registry as last_n).
+my $LAST_N;
+sub load_registry {
+  return { version => 1, tabs => [] } unless -e $REG || -l $REG;
+  refuse('registry', 'The tab registry is not a plain file; it was left as it is.') if -l $REG || !-f $REG;
+  open(my $fh, '<:raw', $REG) or refuse('registry', 'The tab registry cannot be read.');
+  my $text = do { local $/; <$fh> };
+  close $fh;
+  my $r = eval { $J->decode($text) };
+  my $bad = sub { refuse('registry', 'The tab registry is not valid; it was left as it is.') };
+  $bad->() unless ref $r eq 'HASH' && ref $r->{tabs} eq 'ARRAY' && @{ $r->{tabs} } <= $MAX_TABS;
+  my (%ids, %ns);
+  my $i = 0;
+  for my $t (@{ $r->{tabs} }) {
+    $bad->() unless ref $t eq 'HASH' && defined $t->{id} && !ref $t->{id} && $t->{id} =~ $ID_RE && int_in($t->{n}, 1, $MAX_N);
+    $bad->() if $ids{ $t->{id} }++ || $ns{ $t->{n} }++;
+    $t->{title} = clean_title($t->{title}) // $bad->();
+    $t->{icon} = 'folder' unless good_icon($t->{icon});
+    $t->{order} = $i unless int_in($t->{order}, 0, 1000);
+    $t->{created} = 0 unless int_in($t->{created}, 0, 99999999999);
+    $i++;
+  }
+  @{ $r->{tabs} } = sort { $a->{order} <=> $b->{order} } @{ $r->{tabs} };
+  $LAST_N = int_in($r->{last_n}, 1, $MAX_N) ? 0 + $r->{last_n} : undef;
+  return $r;
+}
+sub public_tab { my $t = $_[0]; return { id => $t->{id}, title => $t->{title}, icon => $t->{icon}, n => 0 + $t->{n}, order => 0 + $t->{order}, created => 0 + $t->{created} } }
+sub save_registry {
+  my ($tabs) = @_;
+  my @sorted = sort { $a->{order} <=> $b->{order} } @$tabs;
+  my $text = $J->encode({ version => 1, (defined $LAST_N ? (last_n => 0 + $LAST_N) : ()), tabs => [map { public_tab($_) } @sorted] }) . "\n";
+  return 0 if -l $REG;
+  my $tmp = "$REG.tmp.$$";
+  unlink $tmp;
+  sysopen(my $out, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0644) or return 0;
+  print $out $text;
+  unless (close $out) { unlink $tmp; return 0 }
+  chmod 0644, $tmp;
+  unless (rename($tmp, $REG)) { unlink $tmp; return 0 }
+  return 1;
+}
+sub copy_tabs { [map { {%$_} } @{ $_[0] }] }
+# An icon is a name from the page's own icon set; the page decides how a name it does not know looks.
+sub good_icon { my ($i) = @_; defined $i && !ref $i && $i =~ /\A[a-z]{1,16}\z/ }
+
+# --- running programs: always an argument list, never a shell ---
+sub run {
+  my @cmd = @_;
+  my $pid = open(my $fh, '-|') // return (0, "fork: $!");
+  if ($pid == 0) {
+    open(STDERR, '>&', \*STDOUT);
+    open(STDIN, '<', '/dev/null');
+    { no warnings 'exec'; exec { $cmd[0] } @cmd; }
+    print "cannot run $cmd[0]: $!\n";
+    POSIX::_exit(127);
+  }
+  my $out = do { local $/; <$fh> } // '';
+  close $fh;
+  $out =~ s/\s+\z//;
+  return ($? == 0, $out);
+}
+sub systemctl { run($SYSTEMCTL, @_) }
+
+# GET a path from a tab's runner over its socket: (status, body) or () when it does not answer.
+sub runner_get {
+  my ($id, $path) = @_;
+  my $sock = "$RUN/$id/http.sock";
+  return () unless -S $sock;
+  my ($status, $body);
+  eval {
+    local $SIG{ALRM} = sub { die "timeout\n" };
+    alarm 10;
+    my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $sock) or die "connect\n";
+    print $s "GET $path HTTP/1.0\r\nHost: runner\r\nConnection: close\r\n\r\n";
+    my $text = do { local $/; <$s> } // '';
+    close $s;
+    alarm 0;
+    ($status) = $text =~ m{\AHTTP/1\.[01] ([0-9]{3})};
+    (undef, $body) = split /\r\n\r\n/, $text, 2;
+  };
+  alarm 0;
+  return defined $status ? ($status, $body // '') : ();
+}
+
+# --- the lock, and undoing ---
+my ($lock_fh, @undo, $fw_dirty);
+sub lock_dir { (my $d = $_[0]) =~ s{/[^/]+\z}{}; mkdir($d, 0700) unless -e $d; }
+sub take_lock {
+  lock_dir($LOCK);
+  $lock_fh = open_root_file($LOCK, O_RDWR | O_CREAT, 0600) or refuse('failed', 'The tabs cannot be locked for a change.');
+  my $got = 0;
+  for (1 .. 300) { if (flock($lock_fh, LOCK_EX | LOCK_NB)) { $got = 1; last } select(undef, undef, undef, 0.5) }
+  refuse('locked', 'Another change to the tabs is still running; try again in a moment.') unless $got;
+}
+sub with_allow_lock {
+  my ($code) = @_;
+  lock_dir($ALLOW_LOCK);
+  my $fh = open_root_file($ALLOW_LOCK, O_RDWR | O_CREAT, 0600) or return 0;
+  flock($fh, LOCK_EX) or return 0;
+  my $r = $code->();
+  close $fh;
+  return $r;
+}
+sub firewall_reload { $fw_dirty = 1; systemctl('reload-or-restart', 'aiws-firewall.service') }
+# A step failed: undo everything done so far, newest first, then answer.
+sub undo_and_refuse {
+  my ($what, $detail, $message) = @_;
+  note("$what failed ($detail); undoing");
+  my @left;
+  for my $u (reverse @undo) { my ($name, $code) = @$u; my $ok = eval { $code->() }; push @left, $name unless $ok }
+  if ($fw_dirty) { my ($ok) = systemctl('reload-or-restart', 'aiws-firewall.service'); push @left, 'firewall reload' unless $ok }
+  if (@left) {
+    note("$what: could NOT undo: " . join(', ', @left));
+    refuse('failed', "$message Not everything could be undone (" . join(', ', @left) . '); see /var/log/aiws/tabs.log.');
+  }
+  note("$what: undone");
+  refuse('failed', $message);
+}
+sub done { my ($name, $code) = @_; push @undo, [$name, $code] }
+
+# --- the operations ---
+if ($op eq 'list') {
+  my $reg = load_registry();
+  reply({ ok => JSON::PP::true, tabs => [map { public_tab($_) } @{ $reg->{tabs} }] });
+}
+
+if ($op eq 'add') {
+  my $title = clean_title($req->{title}) // refuse('bad_title', 'A title has 1 to 24 characters and no control characters.');
+  my $icon = $req->{icon};
+  refuse('bad_icon', 'An icon is a name of 1 to 16 letters a to z.') unless good_icon($icon);
+  take_lock();
+  my $reg = load_registry();
+  my @tabs = @{ $reg->{tabs} };
+  refuse('too_many', "There are $MAX_TABS tabs already, which is the most there can be.") if @tabs >= $MAX_TABS;
+  # The next number after the last one given out, not the smallest free one: a removed tab's number comes
+  # back only after the other 249, so nothing the old tab left (connection tracking, a stale route) can
+  # ever meet a new tab under the same address.
+  my %used = map { $_->{n} => 1 } @tabs;
+  my $last = $LAST_N // (sort { $b <=> $a } 0, keys %used)[0];
+  my ($n) = grep { !$used{$_} } map { ($last + $_ - 1) % $MAX_N + 1 } 1 .. $MAX_N;
+  refuse('too_many', 'No network number is free.') unless $n;
+  $LAST_N = $n;
+  # The id: made from the title, made unique with a number.
+  my $base = lc $title;
+  $base =~ s/[^a-z0-9]+/-/g;
+  $base =~ s/\A[^a-z]+//;
+  $base = substr($base, 0, 20);
+  $base =~ s/-+\z//;
+  $base = 'tab' if length($base) < 2;
+  my %ids = map { $_->{id} => 1 } @tabs;
+  my $taken = sub {
+    my ($c) = @_;
+    return 1 if $ids{$c} || $RESERVED{$c} || $c !~ $ID_RE;
+    return 1 if defined getpwnam("$UP$c") || defined getgrnam("$UP$c") || defined getpwnam($c) || defined getgrnam($c);
+    return 1 if -e "$HOMES/$UP$c" || -l "$HOMES/$UP$c" || -e "$RUN/$c" || -e "$ETC/allow-$c" || -e "/run/netns/$NSP$c";
+    return 0;
+  };
+  my ($id) = grep { !$taken->($_) } ($base, map { "$base-$_" } 2 .. 99);
+  refuse('failed', 'No free name could be made from this title; try another title.') unless $id;
+  my $user = "$UP$id";
+  my $home = "$HOMES/$user";
+  my $tab = { id => $id, title => $title, icon => $icon, n => $n, created => time,
+    order => (@tabs ? 1 + (sort { $b <=> $a } map { $_->{order} } @tabs)[0] : 0) };
+  my $what = "add $id (n $n)";
+
+  my ($ok, $out) = run('useradd', '--create-home', '--home-dir', $home, '--shell', '/usr/sbin/nologin', '--user-group', $user);
+  undo_and_refuse($what, "useradd: $out", 'The tab\'s user could not be made.') unless $ok;
+  done('user and home', sub {
+    my ($gone) = run('userdel', $user);
+    remove_tree($home) if -d $home && !-l $home;   # made by this request a moment ago
+    $gone && !-e $home;
+  });
+  ($ok, $out) = run('usermod', '-aG', $ALLOW_GROUP, $user);
+  undo_and_refuse($what, "usermod: $out", 'The tab\'s user could not be set up.') unless $ok;
+  my (undef, undef, $uid, $gid) = getpwnam($user);
+  my $made = defined $uid && chown($uid, $gid, $home) && chmod(0700, $home)
+    && mkdir("$home/projects", 0700) && chown($uid, $gid, "$home/projects") && chmod(0700, "$home/projects");
+  undo_and_refuse($what, "home: $!", 'The tab\'s home folder could not be set up.') unless $made;
+
+  my $allow = "$ETC/allow-$id";
+  my $wrote = with_allow_lock(sub {
+    sysopen(my $fh, $allow, O_WRONLY | O_CREAT | O_EXCL, 0644) or return 0;
+    print $fh "# Local-network addresses the $id tab may reach (one per line). Apply with: systemctl reload aiws-firewall\n";
+    close $fh or return 0;
+    done('allow file', sub { unlink($allow) || !-e $allow });
+    my $old = copy_tabs(\@tabs);
+    save_registry([@tabs, $tab]) or return 0;
+    done('registry entry', sub { with_allow_lock(sub { save_registry($old) }) });
+    return 1;
+  });
+  undo_and_refuse($what, "allow file or registry: $!", 'The tab could not be written down.') unless $wrote;
+
+  ($ok, $out) = firewall_reload();
+  undo_and_refuse($what, "firewall: $out", 'The firewall did not take the new tab.') unless $ok;
+
+  ($ok, $out) = systemctl('enable', '--now', "aiws-netns\@$id.service");
+  done('network namespace', sub { (systemctl('disable', '--now', "aiws-netns\@$id.service"))[0] });
+  undo_and_refuse($what, "namespace: $out", 'The tab\'s network could not be started.') unless $ok;
+
+  ($ok, $out) = systemctl('enable', '--now', "aiws\@$id.service");
+  done('runner', sub {
+    my ($stopped) = systemctl('disable', '--now', "aiws\@$id.service");
+    remove_tree("$RUN/$id") if -d "$RUN/$id" && !-l "$RUN/$id";
+    $stopped;
+  });
+  undo_and_refuse($what, "runner: $out", 'The tab\'s runner could not be started.') unless $ok;
+
+  my $answered = 0;
+  for (1 .. $WAIT * 4) {
+    my ($status) = runner_get($id, '/activity');
+    if (defined $status && $status eq '200') { $answered = 1; last }
+    select(undef, undef, undef, 0.25);
+  }
+  undo_and_refuse($what, "the runner did not answer within $WAIT s", 'The tab\'s runner did not start answering in time.') unless $answered;
+  note("$what: title " . qt($title) . ", icon " . qt($icon) . ", user $user");
+  reply({ ok => JSON::PP::true, tab => public_tab($tab) });
+}
+
+if ($op eq 'rename') {
+  my $id = $req->{id};
+  refuse('bad_request', 'Which tab? The id is missing or not valid.') unless defined $id && !ref $id && $id =~ $ID_RE;
+  my $has_title = exists $req->{title};
+  my $has_icon = exists $req->{icon};
+  refuse('bad_request', 'Give a new title, a new icon, or both.') unless $has_title || $has_icon;
+  my $title = $has_title ? (clean_title($req->{title}) // refuse('bad_title', 'A title has 1 to 24 characters and no control characters.')) : undef;
+  if ($has_icon) {
+    my $icon = $req->{icon};
+    refuse('bad_icon', 'An icon is a name of 1 to 16 letters a to z.') unless good_icon($icon);
+  }
+  take_lock();
+  my $reg = load_registry();
+  my ($tab) = grep { $_->{id} eq $id } @{ $reg->{tabs} };
+  refuse('not_found', 'There is no such tab.') unless $tab;
+  $tab->{title} = $title if $has_title;
+  $tab->{icon} = $req->{icon} if $has_icon;
+  with_allow_lock(sub { save_registry($reg->{tabs}) }) or refuse('failed', 'The tab registry could not be written.');
+  note("rename $id: title " . qt($tab->{title}) . ", icon " . qt($tab->{icon}));
+  reply({ ok => JSON::PP::true, tab => public_tab($tab) });
+}
+
+if ($op eq 'order') {
+  my $ids = $req->{ids};
+  refuse('bad_order', 'Give the ids of all tabs, each once, in the new order.') unless ref $ids eq 'ARRAY' && !grep { !defined $_ || ref $_ } @$ids;
+  take_lock();
+  my $reg = load_registry();
+  my %have = map { $_->{id} => $_ } @{ $reg->{tabs} };
+  my %seen;
+  refuse('bad_order', 'Give the ids of all tabs, each once, in the new order.')
+    unless @$ids == keys %have && !grep { !$have{$_} || $seen{$_}++ } @$ids;
+  my $i = 0;
+  $have{$_}{order} = $i++ for @$ids;
+  with_allow_lock(sub { save_registry($reg->{tabs}) }) or refuse('failed', 'The tab registry could not be written.');
+  note('order: ' . join(' ', @$ids));
+  reply({ ok => JSON::PP::true, tabs => [map { public_tab($have{$_}) } @$ids] });
+}
+
+if ($op eq 'remove') {
+  my $id = $req->{id};
+  refuse('bad_request', 'Which tab? The id is missing or not valid.') unless defined $id && !ref $id && $id =~ $ID_RE;
+  take_lock();
+  my $reg = load_registry();
+  my @tabs = @{ $reg->{tabs} };
+  my ($tab) = grep { $_->{id} eq $id } @tabs;
+  refuse('not_found', 'There is no such tab.') unless $tab;
+  my $what = "remove $id";
+  # Never while something runs in it. A runner that is down has nothing running.
+  if (-S "$RUN/$id/http.sock") {
+    my ($status, $body) = runner_get($id, '/activity');
+    my $a = defined $status && $status eq '200' ? eval { $J->decode($body) } : undef;
+    refuse('unreachable', 'The tab\'s runner does not answer, so it cannot be told whether something runs; try again in a moment.')
+      unless ref $a eq 'HASH' && ref $a->{conversations} eq 'ARRAY';
+    refuse('busy', 'Something is running in this tab. Let it finish or stop it, then remove the tab.') if @{ $a->{conversations} };
+  }
+  my $user = "$UP$id";
+  my $home = "$HOMES/$user";
+
+  my ($ok, $out) = systemctl('disable', '--now', "aiws\@$id.service");
+  done('runner', sub { (systemctl('enable', '--now', "aiws\@$id.service"))[0] });
+  undo_and_refuse($what, "runner: $out", 'The tab\'s runner could not be stopped.') unless $ok;
+
+  ($ok, $out) = systemctl('disable', '--now', "aiws-netns\@$id.service");
+  done('network namespace', sub { (systemctl('enable', '--now', "aiws-netns\@$id.service"))[0] });
+  undo_and_refuse($what, "namespace: $out", 'The tab\'s network could not be taken down.') unless $ok;
+
+  my $allow = "$ETC/allow-$id";
+  my $dropped = with_allow_lock(sub {
+    my $old = copy_tabs(\@tabs);
+    save_registry([grep { $_->{id} ne $id } @tabs]) or return 0;
+    done('registry entry', sub { with_allow_lock(sub { save_registry($old) }) });
+    if (-e $allow || -l $allow) {
+      my $kept;
+      if (!-l $allow && open(my $in, '<', $allow)) { local $/; $kept = <$in>; close $in }
+      unlink($allow) or return 0;
+      done('allow file', sub {
+        return 1 unless defined $kept;
+        sysopen(my $fh, $allow, O_WRONLY | O_CREAT | O_EXCL, 0644) or return 0;
+        print $fh $kept;
+        close $fh;
+      });
+    }
+    return 1;
+  });
+  undo_and_refuse($what, "registry or allow file: $!", 'The tab could not be taken out of the registry.') unless $dropped;
+
+  ($ok, $out) = firewall_reload();
+  undo_and_refuse($what, "firewall: $out", 'The firewall did not take the change.') unless $ok;
+
+  my $moved_to = '';
+  if (-d $home && !-l $home) {
+    unless (-d $REMOVED) {
+      mkdir($REMOVED, 0700) or undo_and_refuse($what, "mkdir $REMOVED: $!", 'The folder for removed tabs could not be made.');
+    }
+    chown(0, 0, $REMOVED); chmod(0700, $REMOVED);
+    my $stamp = strftime('%Y%m%dT%H%M%SZ', gmtime);
+    my ($dst) = grep { !-e $_ && !-l $_ } ("$REMOVED/$id-$stamp", map { "$REMOVED/$id-$stamp-$_" } 2 .. 99);
+    undo_and_refuse($what, 'no free name in the removed folder', 'The tab\'s folder could not be put aside.') unless $dst;
+    # Inside this unit every writable path is its own mount, so a rename from /home to the removed folder
+    # fails with EXDEV even on one disk: then the move runs as a one-off unit outside this sandbox, where it
+    # is a plain rename (or a copy, when they really are two disks). Both paths are made here, not taken
+    # from the request.
+    my $mv = sub {
+      my ($from, $to) = @_;
+      return 1 if rename($from, $to);
+      return 0 unless $! == EXDEV;
+      (run('systemd-run', '--quiet', '--wait', '--collect', '--pipe', '--service-type=exec', '--', '/usr/bin/mv', '-T', '--', $from, $to))[0];
+    };
+    $mv->($home, $dst) or undo_and_refuse($what, "move home: $!", 'The tab\'s folder could not be put aside.');
+    done('home folder', sub { $mv->($dst, $home) });
+    $moved_to = $dst;
+  }
+
+  if (defined getpwnam($user)) {
+    ($ok, $out) = run('userdel', $user);
+    undo_and_refuse($what, "userdel: $out", 'The tab\'s user could not be deleted.') unless $ok;
+  }
+  # Done; what is left is tidying that cannot fail the removal.
+  remove_tree("$RUN/$id") if -d "$RUN/$id" && !-l "$RUN/$id";
+  systemctl('reset-failed', "aiws\@$id.service", "aiws-netns\@$id.service");
+  note("$what: done; home kept in " . ($moved_to || '(there was none)'));
+  reply({ ok => JSON::PP::true });
+}
+
+refuse('bad_request', 'Unknown operation: use list, add, rename, order or remove.');

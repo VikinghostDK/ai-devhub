@@ -1,0 +1,305 @@
+# AI DevHub. Rendered by server/install.sh, and by site/tests/harness.php for the tests, from this template.
+# PHP handles pages, sign-in and the API (with a route allowlist). nginx itself passes only the live
+# stream, uploads and file downloads, straight from the tab's runner, after asking PHP (auth_request).
+# Tabs come and go at run time (aiws-tabd) without a reload: every runner location takes any id of the
+# tab id pattern, and a tab whose runner folder @RUNDIR@/<id> does not exist answers 404, never a 502;
+# a tab that exists but whose runner is down answers 502.
+# Addresses PHP gets: REMOTE_ADDR is the visitor. Behind a proxy (install.sh --behind-proxy) nginx's realip
+# module has already taken it from X-Forwarded-For, from the trusted proxy only, so nginx's own limits and
+# logs count visitors too; AIWS_PEER_ADDR is the TCP peer (the proxy itself, or the visitor when there is
+# no proxy). PHP trusts X-Forwarded-Proto only when AIWS_PEER_ADDR is the trusted proxy.
+
+limit_req_zone $binary_remote_addr zone=aiws_login:1m rate=@LOGIN_RATE@;
+
+# Static files: kept for a year only when the URL names their version (?v=, set by pages.php for every
+# file and module of a release), otherwise checked again each time, so a release never mixes with an old one.
+map $arg_v $aiws_static_cache {
+    ""      "no-cache";
+    default "public, max-age=31536000, immutable";
+}
+
+# Files from the project folders: only these types may show inline, whatever the runner says;
+# PDF gets its own viewer, everything else is sandboxed with no script and no same-origin.
+map $upstream_http_content_type $aiws_file_kind {
+    "~*^image/(png|jpeg|gif|webp|avif)\s*(;|$)" inline;
+    "~*^text/plain\s*(;|$)"                     inline;
+    "~*^application/pdf\s*(;|$)"               pdf;
+    default                                     download;
+}
+map "$aiws_file_kind|$upstream_http_content_disposition" $aiws_file_disposition {
+    "~^(inline|pdf)\|(.+)$"     $2;
+    "~^download\|inline(.*)$"   attachment$1;
+    "~^download\|(.+)$"         $1;
+    default                     attachment;
+}
+map $aiws_file_kind $aiws_file_csp {
+    pdf     "default-src 'none'; object-src 'self'; frame-ancestors 'self'";
+    default "default-src 'none'; sandbox; frame-ancestors 'self'";
+}
+
+server {
+    listen @LISTEN@ default_server;
+    server_name _;
+    root @ROOT@;
+    server_tokens off;
+    charset utf-8;
+    client_max_body_size 1m;
+    client_body_buffer_size 128k;
+    gzip off;
+
+    location = /robots.txt {
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+    location ^~ /js/ {
+        types { text/javascript js mjs; }
+        default_type application/octet-stream;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cross-Origin-Resource-Policy same-origin always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header Cache-Control $aiws_static_cache always;
+        try_files $uri =404;
+    }
+    # The design: modules, styles, fonts, images and the PDF viewer.
+    location ^~ /app/ {
+        types {
+            text/javascript js mjs;
+            text/css css;
+            font/woff2 woff2;
+            font/woff woff;
+            font/ttf ttf;
+            font/otf otf;
+            image/svg+xml svg;
+            image/png png;
+            image/webp webp;
+            image/jpeg jpg jpeg;
+            image/x-icon ico;
+            application/json json map;
+            text/plain txt;
+        }
+        default_type text/plain;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cross-Origin-Resource-Policy same-origin always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header Cache-Control $aiws_static_cache always;
+        add_header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; sandbox" always;
+        try_files $uri =404;
+    }
+    # Let's Encrypt's HTTP challenge (install.sh --tls certbot): files certbot puts there, nothing else.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/aiws/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location ~ \.php$ { return 404; }
+    location ~ /\. { return 404; }
+
+    # The live stream: only this exact shape, only ?after=<digits>.
+    location ~ "^/live/(?<aiws_cat>[a-z][a-z0-9-]{1,23})/conversations/(?<aiws_conv>[A-Za-z0-9_-]{1,64})/events$" {
+        set $aiws_c $aiws_cat;
+        set $aiws_tab $aiws_cat;
+        set $aiws_id $aiws_conv;
+        error_page 502 = @aiws_tab_gone;
+        set $aiws_q "";
+        if ($args !~ "^(after=[0-9]{0,18})?$") { return 400; }
+        if ($arg_after) { set $aiws_q "?after=$arg_after"; }
+        auth_request /_aiws_auth;
+        proxy_pass http://unix:@RUNDIR@/$aiws_c/http.sock:/conversations/$aiws_id/events$aiws_q;
+        proxy_http_version 1.1;
+        proxy_set_header Host runner;
+        proxy_set_header Connection "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-CSRF-Token "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 60s;
+        add_header Cache-Control "no-store" always;
+        add_header X-Accel-Buffering no always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+    # A runner could not be reached: 404 when the tab does not exist (no runner folder), 502 when it does.
+    location @aiws_tab_gone {
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        if (-d @RUNDIR@/$aiws_tab) { return 502; }
+        return 404;
+    }
+    location = /_aiws_auth {
+        internal;
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE live-auth;
+        fastcgi_param AIWS_ORIGINAL_URI $request_uri;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+        fastcgi_param CONTENT_LENGTH "";
+        fastcgi_pass_request_body off;
+    }
+
+    # Project uploads, up to 2 GB: PHP checks session, CSRF, origin, ?path= and X-Filename (auth_request)
+    # before nginx reads the body, which then goes to the runner as it arrives, never held anywhere.
+    location ~ "^/api/(?<aiws_up>[a-z][a-z0-9-]{1,23})/fs/upload$" {
+        set $aiws_uc $aiws_up;
+        set $aiws_tab $aiws_up;
+        error_page 502 = @aiws_tab_gone;
+        limit_except POST { deny all; }
+        client_max_body_size 2048m;
+        proxy_request_buffering off;
+        auth_request /_aiws_auth_upload;
+        proxy_pass http://unix:@RUNDIR@/$aiws_uc/http.sock:/fs/upload$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host runner;
+        proxy_set_header Connection "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-CSRF-Token "";
+        proxy_set_header Origin "";
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+    # One piece (at most 90 MB) of a chunked upload: PUT only; DELETE of the same address goes to PHP.
+    location ~ "^/api/(?<aiws_pc>[a-z][a-z0-9-]{1,23})/fs/upload/(?<aiws_pid>[A-Za-z0-9_-]{1,64})$" {
+        set $aiws_puc $aiws_pc;
+        set $aiws_puid $aiws_pid;
+        set $aiws_tab $aiws_pc;
+        error_page 418 = @app;
+        error_page 502 = @aiws_tab_gone;
+        if ($request_method != PUT) { return 418; }
+        client_max_body_size 95m;
+        proxy_request_buffering off;
+        auth_request /_aiws_auth_upload;
+        proxy_pass http://unix:@RUNDIR@/$aiws_puc/http.sock:/fs/upload/$aiws_puid$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host runner;
+        proxy_set_header Connection "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-CSRF-Token "";
+        proxy_set_header Origin "";
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+    location = /_aiws_auth_upload {
+        internal;
+        client_max_body_size 2048m;   # the subrequest checks the original Content-Length too; the body is never passed
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE upload-auth;
+        fastcgi_param AIWS_ORIGINAL_URI $request_uri;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+        fastcgi_param CONTENT_LENGTH "";
+        fastcgi_param CONTENT_TYPE "";
+        fastcgi_pass_request_body off;
+    }
+
+    # Reached only through X-Accel-Redirect from PHP, after its checks: project files (with Range) and zips.
+    location ~ "^/_runner/(?<aiws_rc>[a-z][a-z0-9-]{1,23})/(?<aiws_rp>fs/file|fs/zip)$" {
+        internal;
+        set $aiws_c2 $aiws_rc;
+        set $aiws_p2 $aiws_rp;
+        set $aiws_tab $aiws_rc;
+        error_page 502 = @aiws_tab_gone;
+        proxy_pass http://unix:@RUNDIR@/$aiws_c2/http.sock:/$aiws_p2$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host runner;
+        proxy_set_header Connection "";
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-CSRF-Token "";
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 900s;
+        proxy_hide_header Content-Disposition;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Set-Cookie;
+        add_header Content-Disposition $aiws_file_disposition always;
+        add_header Content-Security-Policy $aiws_file_csp always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cross-Origin-Resource-Policy same-origin always;
+        add_header Cache-Control "private, no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    # Saving a text file: up to 2 MB of text as JSON.
+    location ~ "^/api/[a-z][a-z0-9-]{1,23}/fs/text$" {
+        client_max_body_size 8m;
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE "";
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+    }
+
+    # Uploads: up to 50 MB, spooled to disk by nginx, then copied to the runner by PHP in pieces.
+    location ~ "^/api/[a-z][a-z0-9-]{1,23}/(conversations/[A-Za-z0-9_-]{1,64}/files|skills/import)$" {
+        client_max_body_size 50m;
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE "";
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+        fastcgi_read_timeout 600s;
+        fastcgi_send_timeout 600s;
+    }
+
+    # The first-run page: its link carries a one-time token, which must not land in the access log.
+    # (Its own FastCGI block: a request handed on to @app would be logged by @app's settings.)
+    location = /setup {
+        access_log off;
+        limit_req zone=aiws_login burst=20 nodelay;
+        limit_req_status 429;
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE "";
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+    }
+    location = /login {
+        limit_req zone=aiws_login burst=20 nodelay;
+        limit_req_status 429;
+        try_files /nonexistent @app;
+    }
+    location = /auth/callback {
+        limit_req zone=aiws_login burst=20 nodelay;
+        limit_req_status 429;
+        try_files /nonexistent @app;
+    }
+    location / {
+        try_files $uri @app;
+    }
+    location @app {
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE "";
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+        fastcgi_read_timeout 600s;
+    }
+}

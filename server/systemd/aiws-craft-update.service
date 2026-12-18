@@ -1,0 +1,12 @@
+# Nightly: the newest Craft apps (github.com/storytold) side by side in /opt/craft, each download verified
+# against the pinned ArtCraft release key. See server/craft/update-craft.sh.
+[Unit]
+Description=AI DevHub: update the Craft apps
+After=network-online.target aiws-cli-update.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/aiws/server/craft/update-craft.sh update
+TimeoutStartSec=4h
+Nice=10

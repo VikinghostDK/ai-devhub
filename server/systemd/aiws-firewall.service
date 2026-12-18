@@ -1,0 +1,15 @@
+[Unit]
+Description=AI DevHub firewall (nftables table inet aiws, rebuilt from the tab registry)
+# Every tab's units (aiws-netns@, aiws@) order themselves after this one and require it.
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/aiws/server/bin/aiws-firewall apply
+ExecReload=/opt/aiws/server/bin/aiws-firewall apply
+ExecStop=/opt/aiws/server/bin/aiws-firewall remove
+
+[Install]
+WantedBy=multi-user.target

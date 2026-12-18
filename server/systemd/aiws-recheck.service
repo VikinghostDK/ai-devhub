@@ -1,0 +1,6 @@
+[Unit]
+Description=AI DevHub: recheck single sign-on sessions, cut live streams of ended ones
+
+[Service]
+Type=oneshot
+ExecStart=/opt/aiws/server/bin/aiws-recheck
