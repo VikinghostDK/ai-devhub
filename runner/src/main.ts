@@ -34,6 +34,9 @@ export interface RunnerConfig {
   askTimeoutMs?: number;         // the longest a colleague may take to answer a lead (10 minutes)
   limitsRetryMs?: number[];      // retries for an AI without limits (1, 5, then every 30 minutes)
   limitsStaleMs?: number;        // limits older than this are read again (10 minutes)
+  teamAssignMs?: number;         // team mode: one assignment at most (30 minutes)
+  teamTotalMs?: number;          // team mode: all of one message's team work (2 hours)
+  teamMaxAssigns?: number;       // team mode: assignments per message (16)
   firstRefreshDelayMs?: number;  // default: by the tab's number, see firstRefreshDelay
   github?: { web: string; api: string; codeload: string };
   mcp?: { launcher?: Launcher; registryUrl?: string; testOrigins?: string[]; clientIdUrl?: string | null };
@@ -118,6 +121,7 @@ export async function startRunner(cfg: RunnerConfig): Promise<Runner> {
   const engine = new Engine({
     store, adapters, category: cfg.category, home: cfg.home, imageRoots: [stateDir], allowCmd: cfg.allowCmd, askTimeoutMs: cfg.askTimeoutMs,
     limitsRetryMs: cfg.limitsRetryMs, limitsStaleMs: cfg.limitsStaleMs,
+    teamAssignMs: cfg.teamAssignMs, teamTotalMs: cfg.teamTotalMs, teamMaxAssigns: cfg.teamMaxAssigns,
     mcpClientIdUrl: cfg.mcp?.clientIdUrl ?? (process.env.AIWS_MCP_CLIENT_ID_URL || null),
     registryUrl: cfg.mcp?.registryUrl ?? (process.env.AIWS_MCP_REGISTRY || undefined),
     mcpLauncher: cfg.mcp?.launcher, testOrigins: cfg.mcp?.testOrigins, github: cfg.github, mergeMs: cfg.mergeMs, maxTurns: cfg.maxTurns,

@@ -3,7 +3,7 @@
 // Contract: runner/src/contract.ts (passed through by the site under /api/<category>/ and /live/<category>/).
 
 export const PROVIDERS = ['claude', 'chatgpt', 'gemini'];
-export const MODES = ['solo', 'round', 'compare', 'lead']; // compare needs at least two participants (400 too_few); lead: participants[0] leads
+export const MODES = ['solo', 'round', 'compare', 'lead', 'team']; // compare needs at least two participants (400 too_few); lead: participants[0] leads; team: members[0] leads
 export const MAX_UPLOAD = 50 * 1024 * 1024;
 const RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
 const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits'];
@@ -47,6 +47,8 @@ export function createClient(env = {}) {
     renewal: 'ok',          // ok | due: a silent round trip to the dashboard happens at the next quiet moment
     reauth: null,           // null | needed | waiting: signed out while work was in hand; signInAgain() opens a popup
     signins: {},            // per AI of this tab: the SignIn (contract.ts) running or just ended; never anything typed
+    roles: [],              // Role[] of this tab (team mode): the seven built-ins, then the person's own
+    teams: [],              // Team[] saved in this tab
   };
   const listeners = new Set();
   let es = null, retryTimer = null, retries = 0, searchTimer = null, generation = 0;
@@ -246,9 +248,9 @@ export function createClient(env = {}) {
     closeStream();
     generation++;
     Object.assign(state, { category: id, providers: [], mcp: [], conversations: [], projects: [], servers: [], current: null, attachments: [], uploads: [], error: null,
-      signins: signinsByTab[id] || (signinsByTab[id] = {}) });
+      signins: signinsByTab[id] || (signinsByTab[id] = {}), roles: [], teams: [] });
     changed();
-    await Promise.all([loadState(false), loadConversations(), loadProjects(), loadServers()]);
+    await Promise.all([loadState(false), loadConversations(), loadProjects(), loadServers(), loadRoles(), loadTeams()]);
   }
 
   async function loadState(refresh) {
@@ -495,6 +497,50 @@ export function createClient(env = {}) {
     return p || true;
   }
 
+  // ---- Roles and saved teams (team mode), per tab ---------------------------------------------------
+  // Like the other tab data: failures set state.error and give null (false for a removal); each change
+  // updates state before it resolves.
+  async function loadRoles() {
+    const g = generation;
+    try { const r = await api('GET', cat('/roles')); if (g === generation) { state.roles = r.roles || []; changed(); } }
+    catch (e) { if (e.code !== 'signed_out') fail(e); }
+  }
+  async function loadTeams() {
+    const g = generation;
+    try { const r = await api('GET', cat('/teams')); if (g === generation) { state.teams = r.teams || []; changed(); } }
+    catch (e) { if (e.code !== 'signed_out') fail(e); }
+  }
+  const roleBody = (d = {}) => Object.fromEntries(['title', 'brief', 'writes'].filter((k) => d[k] !== undefined).map((k) => [k, k === 'writes' ? !!d[k] : String(d[k])]));
+  const memberBody = (m) => ({ role: m.role, name: m.name, provider: m.provider, model: m.model ?? null, effort: m.effort ?? null, ...(m.id ? { id: m.id } : {}) });
+  async function addRole(data) {
+    try { const { role } = await api('POST', cat('/roles'), roleBody(data)); state.roles = [...state.roles.filter((r) => r.id !== role.id), role]; changed(); return role; }
+    catch (e) { fail(e); return null; }
+  }
+  async function updateRole(id, patch) {
+    try { const { role } = await api('PATCH', cat('/roles/' + enc(id)), roleBody(patch)); state.roles = state.roles.map((r) => (r.id === id ? role : r)); changed(); return role; }
+    catch (e) { fail(e); return null; }
+  }
+  /** Refused (409) while a saved team or an open conversation uses the role. */
+  async function removeRole(id) {
+    try { await api('DELETE', cat('/roles/' + enc(id))); state.roles = state.roles.filter((r) => r.id !== id); changed(); return true; }
+    catch (e) { fail(e); return false; }
+  }
+  async function addTeam({ name, members = [] } = {}) {
+    try { const { team } = await api('POST', cat('/teams'), { name: String(name ?? ''), members: members.map(memberBody) }); state.teams = [...state.teams, team]; changed(); return team; }
+    catch (e) { fail(e); return null; }
+  }
+  async function updateTeam(id, patch = {}) {
+    const body = {};
+    if (patch.name !== undefined) body.name = String(patch.name);
+    if (patch.members !== undefined) body.members = patch.members.map(memberBody);
+    try { const { team } = await api('PATCH', cat('/teams/' + enc(id)), body); state.teams = state.teams.map((t) => (t.id === id ? team : t)); changed(); return team; }
+    catch (e) { fail(e); return null; }
+  }
+  async function removeTeam(id) {
+    try { await api('DELETE', cat('/teams/' + enc(id))); state.teams = state.teams.filter((t) => t.id !== id); changed(); return true; }
+    catch (e) { fail(e); return false; }
+  }
+
   // ---- Projects --------------------------------------------------------------------------------
   async function loadProjects() {
     const g = generation;
@@ -680,6 +726,7 @@ export function createClient(env = {}) {
   function showArchived(on) { state.archived = !!on; return loadConversations(); }
 
   async function createConversation(input = {}) {
+    if (Array.isArray(input.members)) input = { ...input, members: input.members.map(memberBody) };
     try {
       const c = await api('POST', cat('/conversations'), input);
       state.conversations = [c, ...state.conversations.filter((x) => x.id !== c.id)];
@@ -706,10 +753,14 @@ export function createClient(env = {}) {
 
   function closeConversation() { closeStream(); generation++; state.current = null; changed(); }
 
-  async function updateConversation(patch) {
-    if (!state.current) return null;
+  /** updateConversation(patch) for the open one, or updateConversation(id, patch). members: between turns only (409 busy). */
+  async function updateConversation(idOrPatch, maybePatch) {
+    const id = typeof idOrPatch === 'string' ? idOrPatch : state.current && state.current.conversation.id;
+    let patch = typeof idOrPatch === 'string' ? maybePatch : idOrPatch;
+    if (!id || !patch) return null;
+    if (Array.isArray(patch.members)) patch = { ...patch, members: patch.members.map(memberBody) };
     try {
-      const c = await api('PATCH', cat('/conversations/' + enc(state.current.conversation.id)), patch);
+      const c = await api('PATCH', cat('/conversations/' + enc(id)), patch);
       applyConversation(c);
       return c;
     } catch (e) { fail(e); return null; }
@@ -932,6 +983,7 @@ export function createClient(env = {}) {
     state,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     start, selectCategory, refreshState: () => loadState(true), setMcp,
+    loadRoles, loadTeams, addRole, updateRole, removeRole, addTeam, updateTeam, removeTeam,
     loadPrograms, refreshActivity: pollActivity, refreshStateQuietly, loadProjects, createProject, renameProject, deleteProject, hostKeyChange, hostKeyQuestion, acceptHostKey, loadServers, addServer, updateServer, checkServer, deleteServer, copyPublicKey,
     setBypass, setServers, bypassQuestion,
     api, request, refreshSession, categoryPath: cat, fail,

@@ -103,7 +103,11 @@ test('a device code: the link and the code, then done without input', async () =
   const { t, restore } = await setup();
   try {
     const s = await t.api('POST', '/signin/chatgpt');
-    const open = await until(t, s.body.id, 'open_link');
+    // The CLI writes the URL and the code separately. The first poll can see just the URL.
+    const open = await waitFor(async () => {
+      const { body } = await t.api('GET', `/signin/${s.body.id}`);
+      return body.state === 'open_link' && body.userCode ? body : null;
+    }, 'device code');
     assert.equal(open.userCode, 'ABCD-12345');
     assert.equal(open.prompt, null);
     await until(t, s.body.id, 'done');

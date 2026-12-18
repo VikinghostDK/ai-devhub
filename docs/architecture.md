@@ -103,7 +103,9 @@ linked into `/usr/local/bin`.
    the origin, and passes the JSON body to the tab's runner.
 2. **The runner plans the work.** `engine.ts` stores the message and plans the steps for the conversation's mode:
    one step for Solo, one step per AI for Round table, one answer per AI plus a merge for Compare, and the lead's work
-   with advice for Lead. The conversation's folder, its project, its skills, its MCP servers and its connected servers
+   with advice for Lead. In Team mode the lead can call `assign` to start another member's turn. The runner keys
+   sessions by member ID, queues writing assignments and runs up to three readers concurrently. Only the lead gets
+   the assignment tool. A direct @mention starts a single member turn. The folder, project, skills and connected servers
    are fixed for each turn.
 3. **An adapter runs the program.** The adapter starts the vendor program in a box for that turn. If the program asks to
    run a command or change a file, the adapter reports an approval, and the turn waits until the owner answers it (or it

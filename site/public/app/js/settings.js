@@ -70,7 +70,7 @@ export default function settings(ctx, qr, switchRoom) {
       body.inert = false;
       controls.forEach(b => b.disabled = false);
     }
-    if (code === 'reauth' && onReauth) {
+    if (code === 'reauth_required' && onReauth) {
       onReauth();
     } else if (failure) {
       if (retryField) retryField.value = '';
@@ -177,7 +177,7 @@ export default function settings(ctx, qr, switchRoom) {
         ctx.ui.toast('Tab removed. Its files are still on the server.');
       }, 'Removing tab…', {
         // Reuse the password already supplied and recheck activity before the single retry.
-        onReauth: mode === 'password' && !retried ? () => verifyPassword(pass, () => submit(true)) : null
+        onReauth: mode === 'password' && !retried ? () => submit(true) : null
       });
     }
     function blocked() {
@@ -239,15 +239,15 @@ export default function settings(ctx, qr, switchRoom) {
   function startEnrollment() {
     run(() => client.totpStart(), enroll, 'Starting setup…', { onReauth: confirmSetup });
   }
-  function confirmSetup() {
+  function confirmSetup(resume = startEnrollment) {
     const pass = password();
     pass.setAttribute('aria-describedby', 'setupHelp');
     page('Confirm your password', [
       h('p', { id: 'setupHelp', text: 'Enter your password again to set up your authenticator app.\nFive incorrect attempts will sign you out.' }),
       form(field('Password', pass), 'Continue', () => verifyPassword(pass, () => {
         pass.value = '';
-        page('Set up authenticator app', btn('Retry', startEnrollment), back);
-        startEnrollment();
+        page('Set up authenticator app', btn('Retry', resume), back);
+        resume();
       }))
     ], back);
   }
@@ -258,7 +258,9 @@ export default function settings(ctx, qr, switchRoom) {
       qr.draw(ctx.dom, uri), h('strong', { text: 'Secret' }), h('code', { class: 'secret', text: secret }),
       h('details', {}, h('summary', { text: 'Setup address' }), h('code', { class: 'secret', text: uri })),
       form(field('6-digit code from your app', code), 'Confirm code',
-        () => run(() => client.totpConfirm(code.value), codes))
+        () => run(() => client.totpConfirm(code.value), codes, 'Checking code…', {
+          onReauth: () => confirmSetup(() => enroll({ secret, uri }))
+        }))
     ], back);
     box.scrollTop = 0;
     $('#settingsTitle').focus();

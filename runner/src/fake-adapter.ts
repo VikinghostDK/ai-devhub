@@ -12,7 +12,12 @@
 //   {{imagepath:PATH}}  emit PATH as a finished image, as it is
 //   {{model:ID}}        report the exact model that answers; {{model:ID|note=TEXT}} says a retired one was replaced
 //   {{silent}}          answer with no text at all
+//   {{file:NAME}}       write the file NAME (text "made by <id>") in the working folder
 //   {{ask:ID:QUESTION}}  lead mode: ask the colleague ID, then say "[asked ID: answer]" (or "failed: why")
+//   {{assign:TO:TASK}}   team mode, the lead: assign TASK to TO (member name/id or role) and wait; says "[assigned TO: result]"
+//   {{assignnw:TO:TASK}} the same without waiting; the results come at the end, each as "[follow-up TO: result]"
+//   {{assigntwo:A:B:TASK}} two waiting assignments at the same moment (as parallel tool calls), then "[assigned A: …][assigned B: …]"
+//                        In TASK, <<name:arg>> are the member's own directives (they become {{name:arg}} for it).
 //   {{req}}             answer with the TurnRequest's servers, instructions, prompt and writable, as JSON
 //   {{limits}}          emit one limit window
 //   {{flood:N}}         N text deltas of 1,000 characters, as fast as possible
@@ -50,8 +55,10 @@ export const TINY_PNG = Buffer.from(
 interface Directive { name: string; arg: string }
 
 export function parseDirectives(prompt: string, id: ProviderId): Directive[] {
+  // A team member's assignment: only its task counts, with <<...>> as its own directives.
+  const task = prompt.lastIndexOf('this is what to do:)');
   const at = prompt.lastIndexOf('[User]:');
-  const scope = at >= 0 ? prompt.slice(at) : prompt;
+  const scope = task >= 0 ? prompt.slice(task).replace(/<</g, '{{').replace(/>>/g, '}}') : at >= 0 ? prompt.slice(at) : prompt;
   const out: Directive[] = [];
   for (const m of scope.matchAll(/\{\{(?:(claude|chatgpt|gemini)\|)?([a-z_]+)(?::([^}]*))?\}\}/g)) {
     if (m[1] && m[1] !== id) continue;
@@ -101,6 +108,7 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
       let wake: (() => void) | null = null;
       const approvals = new Map<string, (allow: boolean) => void>();
       const asks = new Map<string, (a: { text: string; failed: boolean }) => void>();
+      const later: Promise<string>[] = [];   // assignments made without waiting
       const sleep = (ms: number) => new Promise<void>((resolve) => {
         const t = setTimeout(() => { wake = null; resolve(); }, ms);
         wake = () => { clearTimeout(t); wake = null; resolve(); };
@@ -153,6 +161,37 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
               spoke = true;
               break;
             }
+            case 'assign':
+            case 'assignnw': {
+              const i = d.arg.indexOf(':');
+              const to = i > 0 ? d.arg.slice(0, i) : d.arg;
+              const task = i > 0 ? d.arg.slice(i + 1) : 'do it';
+              const qid = `assign-${++counter}`;
+              const got = new Promise<{ text: string; failed: boolean }>((resolve) => asks.set(qid, resolve));
+              emit({ type: 'assign', id: qid, to, task, wait: d.name === 'assign' } as TurnEvent);
+              if (d.name === 'assignnw') {
+                later.push(got.then((a) => `[follow-up ${to}: ${a.failed ? 'failed: ' : ''}${a.text}]`));
+                break;
+              }
+              const a = await Promise.race([got, forever().then(() => null)]);
+              if (a === null) break;
+              emit({ type: 'text', delta: `[assigned ${to}: ${a.failed ? 'failed: ' : ''}${a.text}]` });
+              spoke = true;
+              break;
+            }
+            case 'assigntwo': {
+              const [a1, b1, ...rest] = d.arg.split(':');
+              const task = rest.join(':') || 'do it';
+              const wait = [a1, b1].map((to) => {
+                const qid = `assign-${++counter}`;
+                const got = new Promise<{ text: string; failed: boolean }>((resolve) => asks.set(qid, resolve));
+                emit({ type: 'assign', id: qid, to, task, wait: true } as TurnEvent);
+                return got.then((r) => `[assigned ${to}: ${r.failed ? 'failed: ' : ''}${r.text}]`);
+              });
+              const all = await Promise.race([Promise.all(wait), forever().then(() => null)]);
+              if (all) { emit({ type: 'text', delta: all.join('') }); spoke = true; }
+              break;
+            }
             case 'approval': {
               const aid = `appr-${++counter}`;
               if (bypass) {
@@ -181,8 +220,9 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
             case 'imagepath': emit({ type: 'image', path: d.arg }); break;
             case 'model': { const [model, note] = d.arg.split('|note='); emit({ type: 'model', model, note: note ?? null }); break; }
             case 'silent': spoke = true; break;
+            case 'file': writeFileSync(join(req.cwd, d.arg.replace(/[\\/]/g, '_') || 'out.txt'), `made by ${id}`); break;
             case 'req':
-              emit({ type: 'text', delta: JSON.stringify({ servers: req.servers, instructions: req.instructions, prompt: req.prompt, writable: req.writable }) });
+              emit({ type: 'text', delta: JSON.stringify({ servers: req.servers, instructions: req.instructions, prompt: req.prompt, writable: req.writable, team: req.team, session: req.nativeSessionId }) });
               spoke = true;
               break;
             case 'limits': emit({ type: 'limits', limits: [{ label: '5h', usedPercent: 42, resetsAt: 1800000000 }] }); break;
@@ -201,6 +241,11 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
               if (d.arg === 'signed_out') return { status: 'signed_out', message: 'fake login expired' };
               return { status: 'failed', message: 'fake failure' };
           }
+        }
+        // Results of assignments made without waiting come in as a follow-up, like the real programs' tickets.
+        if (later.length && !stopped) {
+          const all = await Promise.race([Promise.all(later), forever().then(() => null)]);
+          if (all) { for (const t of all) emit({ type: 'text', delta: t }); spoke = true; }
         }
         if (stopped) return { status: 'stopped' };
         if (!spoke) emit({ type: 'text', delta: `ok from ${id}` });

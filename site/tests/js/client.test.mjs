@@ -572,7 +572,7 @@ test('activity: tests and pages that pass their own timers get no polling unless
 
 test('modes: compare and lead are offered, and their ordered participants go to the runner as they are', async () => {
   const { MODES } = await import('../../public/js/client.js');
-  assert.deepEqual(MODES, ['solo', 'round', 'compare', 'lead']);
+  assert.deepEqual(MODES, ['solo', 'round', 'compare', 'lead', 'team']);
   const { c, srv } = await opened({ 'PATCH /api/personal/conversations/c1': (u, i) => [200, { ...conv, ...JSON.parse(i.body) }] });
   const parts = [{ provider: 'gemini', model: 'auto', effort: null }, { provider: 'claude', model: 'auto', effort: null }];
   await c.updateConversation({ mode: 'lead', participants: parts });
@@ -887,4 +887,43 @@ test('AI sign-in belongs to its tab: switching tabs shows that tab\'s own', asyn
   assert.deepEqual(c.state.signins, {});
   await c.selectCategory('personal');
   assert.equal(c.state.signins.claude.id, 's3');
+});
+
+// ---- Team mode: roles, saved teams, members ------------------------------------------------------
+test('team mode: roles and teams load per tab; changes update state; refusals give null and the server\'s sentence', async () => {
+  const roles = [{ id: 'lead', title: 'Lead', brief: 'b', writes: true, builtin: true }, { id: 'coder', title: 'Coder', brief: 'b', writes: true, builtin: true }];
+  const seen = [];
+  const rec = (status, body) => (u, init) => { seen.push([init.method || 'GET', u, init.body ? JSON.parse(init.body) : null]); return [status, typeof body === 'function' ? body(init) : body]; };
+  const { c } = await opened({
+    'GET /api/personal/roles': [200, { roles }],
+    'GET /api/personal/teams': [200, { teams: [] }],
+    'POST /api/personal/roles': rec(201, (init) => ({ role: { id: 'r-1', ...JSON.parse(init.body), builtin: false } })),
+    'PATCH /api/personal/roles/r-1': rec(200, (init) => ({ role: { id: 'r-1', title: 'Tester', brief: JSON.parse(init.body).brief, writes: false, builtin: false } })),
+    'DELETE /api/personal/roles/r-1': rec(409, { error: { code: 'in_use', message: 'A saved team uses this role.' } }),
+    'POST /api/personal/teams': rec(201, (init) => ({ team: { id: 't-1', name: JSON.parse(init.body).name, members: JSON.parse(init.body).members.map((m, i) => ({ ...m, id: 'm' + i, name: 'N' + i })) } })),
+    'PATCH /api/personal/teams/t-1': rec(200, (init) => ({ team: { id: 't-1', name: JSON.parse(init.body).name, members: [] } })),
+    'DELETE /api/personal/teams/t-1': rec(204, null),
+    'PATCH /api/personal/conversations/c1': rec(200, (init) => ({ ...conv, mode: 'team', members: JSON.parse(init.body).members })),
+  });
+  assert.deepEqual(c.state.roles.map((r) => r.id), ['lead', 'coder']);
+  const r = await c.addRole({ title: 'Tester', brief: 'Tests things.', writes: false, junk: 1 });
+  assert.equal(r.id, 'r-1');
+  assert.deepEqual(seen.at(-1)[2], { title: 'Tester', brief: 'Tests things.', writes: false }, 'only title, brief, writes');
+  await c.updateRole('r-1', { brief: 'Tests more.' });
+  assert.equal(c.state.roles.find((x) => x.id === 'r-1').brief, 'Tests more.');
+  assert.equal(await c.removeRole('r-1'), false);
+  assert.match(c.state.error.message, /saved team uses/);
+  assert.ok(c.state.roles.some((x) => x.id === 'r-1'), 'a refused removal changes nothing');
+  const t = await c.addTeam({ name: 'Crew', members: [{ id: 'x', name: 'Boss', role: 'lead', provider: 'claude', model: 'opus', effort: null }] });
+  assert.equal(t.id, 't-1');
+  assert.deepEqual(seen.at(-1)[2].members[0], { role: 'lead', provider: 'claude', model: 'opus', effort: null, id: 'x', name: 'Boss' });
+  await c.updateTeam('t-1', { name: 'Crew 2' });
+  assert.equal(c.state.teams[0].name, 'Crew 2');
+  assert.equal(await c.removeTeam('t-1'), true);
+  assert.deepEqual(c.state.teams, []);
+  const changed = await c.updateConversation('c1', { mode: 'team', members: [{ id: 'a', name: 'Lead', role: 'lead', provider: 'claude', model: 'opus', effort: null }] });
+  assert.equal(changed.mode, 'team');
+  assert.equal(changed.members[0].name, 'Lead');
+  assert.equal(c.state.current.conversation.mode, 'team', 'updateConversation(id, patch) updates the open one');
+  assert.deepEqual(seen.at(-1)[1], '/api/personal/conversations/c1');
 });

@@ -241,7 +241,7 @@ function drawHead(s) {
   const conv = ctx.current();
   const pending = client.pendingApprovals().length;
   const writing = [...new Set(s.current?.messages.filter((m) => m.status === 'running')
-    .map((m) => NAMES[PROVIDERS.indexOf(m.author)]).filter(Boolean))];
+    .map((m) => ctx.team.speaker(m) || NAMES[PROVIDERS.indexOf(m.author)]).filter(Boolean))];
   const status = s.busy.conversation ? 'Loading…' : pending ? 'Awaiting approval' :
     writing.length ? writing.join(', ') + ' working' : conv?.busy ? 'Working' : 'Ready';
   const retrying = s.stream === 'retrying' && !s.reauth;
@@ -300,7 +300,9 @@ let imageOn = false;
 const newDrafts = Object.create(null);      // per category: the text typed before a conversation exists
 let draftFor;              // "category:conversation id" whose draft is in the box
 
-function selectedProviders(conv) { return conv ? conv.participants.map((p) => p.provider) : ctx.models.defaults().map((p) => p.provider); }
+function selectedProviders(conv) {
+  return (conv?.mode === 'team' ? conv.members : conv?.participants || ctx.models.parts()).map(p => p.provider);
+}
 
 let composerKey = '';
 function drawComposer(s) {
@@ -315,22 +317,31 @@ function drawComposer(s) {
   const parts = selectedProviders(conv);
   const names = parts.map((p) => NAMES[PROVIDERS.indexOf(p)]);
   const saving = ctx.models.saving();
-  const key = JSON.stringify([id, parts, ctx.models.localMode(), conv && [conv.busy, conv.mode, conv.participants], saving, imageOn, s.attachments.map((f) => f.id), s.uploads.map((u) => [u.name, u.status, u.error]), s.busy.send]);
+  const team = ctx.team.enabled() && ctx.team.members();
+  const key = JSON.stringify([where, parts, team, ctx.models.localMode(), conv && [conv.busy, conv.mode, conv.participants], saving, imageOn, s.attachments.map((f) => f.id), s.uploads.map((u) => [u.name, u.status, u.error]), s.busy.send]);
   if (key === composerKey) return;
   composerKey = key;
   const pick = $('#pick');
   const m = conv ? conv.mode : ctx.models.localMode();
   const role = m === 'lead' ? ' leads' : m === 'compare' ? ' merges' : '';
-  input.placeholder = m === 'compare' ? 'Ask for independent answers…' :
+  ctx.team.hide();
+  input.placeholder = team ? 'Message ' + (team[0].name.length > 18 ? 'your lead' : team[0].name) + ' or type @…' : m === 'compare' ? 'Ask for independent answers…' :
     m === 'lead' ? 'Message ' + names[0] + ', your lead…' : defaultPlaceholder;
-  pick.classList.toggle('hasRole', !!role);
-  fill(pick.querySelector('span'), role ? [dom.mark(PROVIDERS.indexOf(parts[0])), names[0] + role,
+  pick.classList.toggle('hasRole', !!role || !!team);
+  pick.classList.toggle('hasTeam', !!team);
+  fill(pick.querySelector('span'), team ? [dom.mark(PROVIDERS.indexOf(parts[0])), h('strong', { class: 'cut', text: team[0].name }),
+    team.length > 1 && h('small', { text: '+' + (team.length - 1) })] : role ? [dom.mark(PROVIDERS.indexOf(parts[0])), names[0] + role,
     names.length > 1 && h('small', { text: '+' + (names.length - 1) })] : names.join(', '));
   pick.dataset.count = String(names.length);
-  pick.title = (role ? names[0] + role + '. ' : '') + 'Participants & models · ' + names.join(', ');
+  pick.title = team ? 'Edit team · ' + team.map((p, i) => p.name + (i ? '' : ' leads')).join(', ') :
+    (role ? names[0] + role + '. ' : '') + 'Participants & models · ' + names.join(', ');
   pick.setAttribute('aria-label', pick.title);
   if (!saving) mode.value = m;
   mode.setAttribute('aria-busy', String(saving));
+  mode.disabled = saving || !!conv?.busy || !!s.busy.send;
+  pick.disabled = !!team && mode.disabled;
+  $('#stop').title = team ? 'Stop everyone' : 'Stop';
+  $('#stop').setAttribute('aria-label', $('#stop').title);
   $('#new').disabled = saving;
   $('#stop').disabled = !(conv && conv.busy);
   $('#send').disabled = saving || !!(conv && conv.busy) || !!s.busy.send;
@@ -402,9 +413,10 @@ document.addEventListener('paste', async (e) => {
 input.addEventListener('input', () => {
   if (ctx.current()) client.saveDraft(input.value); else { newDrafts[client.state.category] = input.value; client.noteTyping(); }
   ctx.skillsView.showMatches();
+  ctx.team.matches();
 });
 input.addEventListener('keydown', (e) => {
-  if (e.isComposing || ctx.skillsView.key(e)) return;
+  if (e.isComposing || ctx.team.key(e) || ctx.skillsView.key(e)) return;
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); }
 });
 $('#stop').onclick = () => client.stop();
@@ -412,9 +424,9 @@ $('#stop').onclick = () => client.stop();
 /** The conversation to work in; a new one when the category has none open yet. */
 async function ensureConversation() {
   if (ctx.current()) return ctx.current();
-  const parts = ctx.models.defaults();
-  const m = ctx.models.localMode();
-  const c = await client.createConversation({ mode: m === 'round' && parts.length < 2 ? 'solo' : m, participants: parts });
+  const setup = ctx.models.creation();
+  if (setup.mode === 'round' && setup.participants.length < 2) setup.mode = 'solo';
+  const c = await client.createConversation(setup);
   if (c) { client.saveDraft(input.value); draftFor = client.state.category + ':' + c.id; delete newDrafts[client.state.category]; }
   return c;
 }
@@ -427,6 +439,10 @@ function imageProvider(conv) {
 
 async function sendText(text, { image = false } = {}) {
   if (ctx.models.saving()) return false;
+  if (ctx.team.enabled() && ctx.team.members().some(m => !ctx.team.roleOf(m.role))) {
+    ctx.team.open();
+    return false;
+  }
   const missing = (image ? [imageProvider(ctx.current())] : selectedProviders(ctx.current())).find(id => !client.provider(id)?.signedIn);
   if (missing) { ctx.connections.open(missing); return false; }
   let conv = await ensureConversation();
@@ -480,13 +496,13 @@ $('#new').onclick = () => {
   const sel = h('select', { id: 'projectChoice' }, h('option', { value: '', text: 'Own folder' }),
     h('optgroup', { label: 'Shared projects' }, shared.map((p) => h('option', { value: p.name, selected: !!(conv && p.name === conv.project), text: p.name }))));
   const hint = h('p', { id: 'folderHint' });
-  form('New conversation', [h('label', { for: 'projectChoice', text: ctx.categoryName() + ' · Folder' }), sel, hint], 'Start conversation', async () => {
+  const choice = ctx.team.chooser(ctx.models.creation());
+  form('New conversation', [h('label', { for: 'projectChoice', text: ctx.categoryName() + ' · Folder' }), sel, hint, choice.nodes], 'Start conversation', async () => {
     search.value = '';
     if (client.state.search) client.search('');
-    const parts = conv ? conv.participants : ctx.models.defaults();
-    const m = conv ? conv.mode : ctx.models.localMode();
-    if (m === 'compare' && parts.length < 2) return 'Add another AI to use Compare.';
-    const c = await client.createConversation({ mode: m, participants: parts, project: sel.value || null });
+    const setup = choice.value();
+    if (setup.mode === 'compare' && setup.participants.length < 2) return 'Add another AI to use Compare.';
+    const c = await client.createConversation({ ...setup, project: sel.value || null });
     if (!c) return client.state.error?.message || 'The conversation could not be started.';
     goChat();
     setTimeout(() => input.focus());

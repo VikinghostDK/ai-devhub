@@ -60,6 +60,10 @@ function aiws_routes(): array
         ["fs/upload/$id/finish", ['POST' => 'json'], []],
         ["fs/upload/$id", ['DELETE' => 'json'], []],
         ["fs/search", ['GET' => 'json'], ['q', 'path']],
+        ["roles", ['GET' => 'json', 'POST' => 'json'], []],              // team mode: roles and saved teams, ids the runner's own
+        ["roles/$id", ['PATCH' => 'json', 'DELETE' => 'json'], []],
+        ["teams", ['GET' => 'json', 'POST' => 'json'], []],
+        ["teams/$id", ['PATCH' => 'json', 'DELETE' => 'json'], []],
         ["servers", ['GET' => 'json', 'POST' => 'json'], []],
         ["servers/[a-z0-9-]{1,32}", ['PATCH' => 'json', 'DELETE' => 'json'], []],
         ["servers/[a-z0-9-]{1,32}/check", ['POST' => 'json'], []],

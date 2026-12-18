@@ -49,6 +49,7 @@ test('a running answer shows as working, a pending approval as waiting, each in 
     eq('working', $w[0]['state']);
     eq('Busy one', $w[0]['title']);
     ok(is_int($w[0]['since']), 'since is a number');
+    ok(is_array($w[0]['members']), 'members (team mode names) is a list');
     eq(1, count($g), 'studio has it');
     eq('waiting', $g[0]['state']);
     ok(!in_array($work['id'], array_column($a['personal'], 'id'), true), 'nothing leaks into personal');

@@ -196,6 +196,98 @@ header{border-color:#272729}
 .request{padding:10px 12px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+/* Team — the tree connects each specialist to the member who leads. */
+#teamEditor{width:min(94vw,560px);max-width:96vw;padding:0;max-height:92dvh;overflow:hidden;overflow-wrap:anywhere}
+#teamEditor form{display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+.teamLine,.teamFoot,.teamLead,.teamPerson,.teamEntry,.handoff{display:flex;align-items:center;gap:10px}
+.teamLine{justify-content:space-between}
+#teamEditor form>.teamLine,.teamFoot{padding:14px 20px;flex:none}
+#teamEditor form>.teamLine{border-bottom:1px solid var(--line)}
+#teamTitle{font-size:19px;color:var(--ink);font-weight:600;letter-spacing:-.02em;flex:1;outline:none}
+.teamBody{padding:16px 22px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.teamFoot{border-top:1px solid var(--line);justify-content:space-between;flex-wrap:wrap;background:var(--block)}
+.teamFoot .primary{margin-left:auto}
+.teamError:not(:empty){padding:10px 20px;color:#ffac94}
+#teamEditor .teamDanger{color:#ffac94}
+#teamEditor .plain,.teamWelcome .plain{color:var(--accent);padding-inline:7px}
+.teamBody>.teamLine+.teamLine{margin-top:14px}
+.teamLine strong{min-width:0;font-weight:600}
+.teamLine small,.teamNote,.teamAccess,.teamPerson small,.teamEntry small{color:var(--muted);font-size:13px;font-weight:400}
+.teamLine>small{flex:none}
+.teamNote{line-height:1.55;margin:12px 0 6px}
+.teamNote strong{color:var(--ink)}
+#teamEditor details{margin-bottom:0}
+#teamEditor summary{color:var(--accent)}
+#teamEditor details p{padding:0;margin-top:3px}
+.teamTree{margin:9px 0 4px;position:relative}
+.teamPerson:not(:first-child):before,.teamPerson:not(:first-child,:last-child):after{content:'';position:absolute;left:-24px;width:19px;height:50%;top:0;border-left:1px solid #53535b;pointer-events:none}
+.teamPerson:not(:first-child):before{border-bottom:1px solid #53535b;border-radius:0 0 0 9px}
+.teamPerson:not(:first-child,:last-child):after{height:100%}
+.teamPerson,.teamEntry{min-height:60px;width:100%;justify-content:start;padding:9px 10px;text-align:left;position:relative;font:var(--ui);gap:12px}
+.teamPerson:not(:first-child){width:calc(100% - 43px);margin-left:43px}
+.teamPerson:first-child{background:var(--active)}
+.teamPerson:first-child .signature,.teamPerson b,.assignment .signature{color:var(--accent)}
+.teamPerson b{font-size:12px;font-weight:600;margin-left:8px}
+.teamPerson span,.teamEntry span,.teamEntry{min-width:0;flex:1}
+.teamPerson span small{margin-left:8px}
+.teamPerson strong,.teamEntry strong{font-weight:600;font-size:15px}
+.teamPerson svg,.teamEntry svg,.teamModel{color:var(--muted)}
+.teamPerson .teamAccess{flex:none}
+.teamModel{display:block;font-size:13px;margin-top:2px;line-height:1.45}
+.teamEntry{border-bottom:1px solid var(--line);border-radius:0;padding:13px 5px}
+.teamPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.teamField{display:grid;gap:5px;margin:6px 0 9px;min-width:0}
+.teamField:only-child,.teamField:has(+[hidden]){grid-column:1/-1}
+.teamField :is(input,textarea,select){width:100%;background:var(--bg);border:1px solid #525258;border-radius:7px;padding:10px}
+.teamField textarea{max-height:35dvh;min-height:100px;resize:vertical;line-height:1.55}
+.teamLead{margin-top:15px;cursor:pointer}
+.teamLead input{accent-color:var(--accent);height:18px;width:18px;margin:0}
+.teamWelcome{max-width:475px;margin:clamp(0px,6vh,60px) auto 0;font:var(--ui);overflow-wrap:anywhere}
+.teamWelcome h2{color:var(--ink);font-size:clamp(21px,3vw,26px);font-weight:500;letter-spacing:-.03em}
+.teamWelcome p{margin:7px 0 18px;font-size:14px}
+.teamWelcome .plain{margin-top:14px}
+#pick.hasTeam,#pick.hasTeam span{min-width:0;max-width:100%}
+#pick.hasTeam strong{max-width:155px;font-weight:500}
+#teamMatches{position:absolute;bottom:calc(100% + 6px);left:-1px;width:min(calc(100% + 2px),450px);padding:6px;max-height:min(32dvh,325px);overflow:auto;background:var(--block);border:1px solid #48484c;border-radius:12px;box-shadow:0 7px 25px #0006;z-index:3;font:var(--ui)}
+#teamMatches button{justify-content:start;padding:11px 9px;width:100%;text-align:left;overflow-wrap:anywhere}
+#teamMatches small{font-size:13px;color:var(--muted);min-width:30%}
+#teamMatches svg{margin-left:auto}
+#teamMatches [aria-selected=true]{background:var(--active);color:var(--accent)}
+.assignment{border-left:2px solid #505057;margin:0 0 18px 12px;padding-left:22px;overflow-wrap:anywhere;min-width:0}
+.assignment:has(.working){border-color:var(--accent)}
+.assignment:has(.waiting){border-color:#ffc06d}
+.assignment>details{margin:0}
+.assignment>details>.copy{padding:10px 0 3px;font:15px/1.53 "Segoe UI",Arial,sans-serif}
+.assignment>details>summary{display:block;width:100%;padding:7px 9px;margin-left:-9px;border-radius:7px;list-style:none}
+.assignment>details>summary::-webkit-details-marker{display:none}
+.handoff{flex-wrap:wrap;font-size:13px;gap:6px}
+.handoff strong,.assignmentTask{font-size:15px;color:var(--ink)}
+.handoff .signature{width:15px;height:15px}
+.handoff .replyState{margin-left:auto}
+.assignment details[open] .handoff>svg:last-child{transform:rotate(180deg)}
+.assignmentTask{display:block;margin:6px 0;white-space:pre-wrap;line-height:1.5}
+.workMeta{font-size:12px}
+.liveWork{display:flex;align-items:center;gap:4px;padding:4px 0 7px;overflow:auto;scrollbar-width:thin;font:var(--ui);font-size:13px}
+.liveWork button{padding:7px;gap:5px;flex:none;outline-offset:-3px}
+.liveWork span{max-width:125px}
+.liveWork small{color:var(--muted);white-space:nowrap;font-size:12px;margin-left:auto}
+.liveWork button:has(.waiting),.liveWork button:has(.waiting) small{color:#ffc06d}
+.liveWork button:has(.working){color:var(--accent)}
+.liveWork svg{width:15px;height:15px}
+@media(max-width:540px){
+ #teamEditor form>.teamLine,.teamFoot,.teamBody{padding:11px 13px}
+ .teamPair{grid-template-columns:minmax(0,1fr);gap:0}
+ .teamField :is(input,textarea,select){font-size:16px}
+ .teamPerson{gap:7px;padding-inline:7px}
+ .teamPerson:not(:first-child){margin-left:27px;width:calc(100% - 27px)}
+ .teamPerson:not(:first-child):before,.teamPerson:not(:first-child,:last-child):after{left:-11px;width:10px}
+ .teamPerson:has(.teamAccess){display:grid;grid-template-columns:auto 1fr auto;row-gap:2px}
+ .teamAccess{grid-column:2}
+ .teamPerson:has(.teamAccess)>svg{grid-column:3;grid-row:1/3}
+ #teamEditor :is(.primary,.plain,.secondary){min-height:40px;padding-inline:7px}
+ .assignment{margin-left:0;padding-left:12px}
+ #teamMatches .signature{width:15px;height:15px}
+}
 /* Workspace navigation */
 #switcher,.tools,.row,.context,.trail,.paneTitle,.fileActions,.previewNav,.choice,.lock,.fileName,.line,.tabs{display:flex;align-items:center;gap:8px}
 #switcher{margin-top:19px;border-bottom:1px solid var(--line);gap:16px}
@@ -719,7 +811,7 @@ body:has(#sessionBar:not([hidden])){grid-template-rows:auto minmax(0,1fr)}
 @media(max-height:520px){
  #extras:not(:empty){max-height:55px}
  #routes .targets{max-height:46px}
- #chat footer:not(:has(#skillMenu:not([hidden]))){max-height:54dvh;overflow:auto}
+ #chat footer:not(:has(:is(#skillMenu,#teamMatches):not([hidden]))){max-height:54dvh;overflow:auto}
 }
 
 /* Slip's split star travels along the cut. Approval stays still, even in a busy room. */

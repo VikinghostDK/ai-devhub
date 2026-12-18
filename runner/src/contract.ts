@@ -4,7 +4,14 @@
 // All times are unix milliseconds, except resetsAt, which is unix seconds because the vendors send it so.
 
 export type ProviderId = 'claude' | 'chatgpt' | 'gemini';
-export type Mode = 'solo' | 'round' | 'compare' | 'lead';
+export type Mode = 'solo' | 'round' | 'compare' | 'lead' | 'team';
+// team:    the conversation has members, each an AI in a role. members[0] leads: it takes the message, works like a solo turn and
+//          hands work to the others through the tool "assign"; a member in a writing role works in the folder like a solo turn
+//          (one writer at a time), a member in a reading role only reads (up to three at once). Results go back to the lead and
+//          into the transcript as part 'work'.
+export interface Role { id: string; title: string; brief: string; writes: boolean; builtin: boolean }
+export interface Member { id: string; role: string; provider: ProviderId; model: string; effort: string | null; name: string }  // name: what people see, e.g. "Coder" or "Coder 2"
+export interface Team { id: string; name: string; members: Member[] }   // members[0] leads
 // compare: every participant answers the same message on its own, from the same snapshot and without seeing the others (read-only,
 //          at the same time); then participants[0] gets all answers and writes the merged one. Fewer than two participants: 400.
 // lead:    participants[0] does the work and may ask the others through the tool "ask_colleague"; they answer read-only, with no
@@ -78,6 +85,9 @@ export interface TurnRequest {
   colleagues: ProviderId[];         // lead mode, for the lead's turn only: whom it may ask; [] otherwise
   skillsDir: string | null;         // folder with the enabled skills, mounted read-only where each CLI looks for them
   servers: ServerAccess[];          // servers connected to this conversation; always [] when writable is false
+  // team mode, every member's turn (the lead's too); null otherwise. lead: this member may assign (tool "assign"); others: the
+  // other members, for the lead to know whom to hand what (ai: "Claude (opus)" and the like).
+  team: { self: Member; brief: string; lead: boolean; others: { id: string; name: string; role: string; title: string; brief: string; writes: boolean; ai: string }[] } | null;
 }
 // What a turn needs to reach a server. The private key never enters the sandbox: an ssh-agent made for the turn holds it.
 export interface ServerAccess { name: string; host: string; port: number; user: string; jump: string | null; note: string; keyFile: string; hostKeys: string[] }
@@ -85,6 +95,9 @@ export interface ServerAccess { name: string; host: string; port: number; user: 
 export type ToolKind = 'command' | 'edit' | 'read' | 'search' | 'web' | 'mcp' | 'image' | 'other';
 export type TurnEvent =
   | { type: 'ask'; id: string; to: ProviderId; question: string }                    // lead mode: waits until answer() is called
+  | { type: 'assign'; id: string; to: string; task: string; wait: boolean }         // team mode, the lead only: to is a member id or a role id.
+                                                                                  // wait: the result comes with answer(id, …); not waiting: answer(id, ticket text) at once, and
+                                                                                  // the result later as a follow-up (the same way a late colleague's answer reaches the lead)
   | { type: 'session'; nativeSessionId: string }                                  // as soon as it is known
   | { type: 'text'; delta: string }
   | { type: 'thinking'; delta: string }                                           // summaries only, when the vendor sends them
@@ -105,7 +118,7 @@ export type TurnEnd =
 
 export interface TurnHandle {
   respond(approvalId: string, allow: boolean): void;
-  answer(askId: string, text: string, failed?: boolean): void;   // the colleague's answer to an 'ask' event, or why there is none
+  answer(askId: string, text: string, failed?: boolean): void;   // the colleague's answer to an 'ask' event, a member's result to an 'assign' event, or why there is none
   stop(): void;
   setBypass(on: boolean): void;     // counts from the next question; the engine calls it BEFORE it publishes the change
   done: Promise<TurnEnd>;           // never rejects; settles only after the process has exited
@@ -121,6 +134,7 @@ export interface Adapter {
 export interface Participant { provider: ProviderId; model: string; effort: string | null }
 export interface Conversation {
   id: string; title: string; mode: Mode; rounds: number; participants: Participant[]; // participants[0] answers in solo
+  members: Member[];                // team mode: members[0] leads; [] unless mode is team. participants is derived from it then, for older readers
   archived: boolean; createdAt: number; updatedAt: number; busy: boolean;
   project: string | null;           // name of a folder in projects/; null: the conversation has its own folder
   bypass: boolean;                  // off for every new conversation
@@ -145,7 +159,7 @@ export interface FsEntry {
 }
 export interface TrashEntry { id: string; name: string; from: string; kind: 'folder' | 'file' | 'link'; size: number; deletedAt: number }
 // What is going on in a conversation right now. waiting: an AI needs an approval (it wins over working).
-export interface Activity { id: string; title: string; state: 'working' | 'waiting'; providers: ProviderId[]; since: number }
+export interface Activity { id: string; title: string; state: 'working' | 'waiting'; providers: ProviderId[]; members: string[]; since: number } // members: names of those working (team mode)
 export interface FileRef {
   id: string; name: string; mime: string; size: number;
   width: number | null; height: number | null;   // raster images: from the file's own header when it was stored; else null
@@ -153,9 +167,13 @@ export interface FileRef {
 export interface ToolRun { id: string; kind: ToolKind; title: string; status: 'running' | 'done' | 'failed' | 'refused'; output: string }
 export interface Message {
   id: string; conversationId: string; author: 'user' | ProviderId; model: string | null;
-  part: 'answer' | 'separate' | 'merged' | 'advice';   // separate: one of compare's own answers; merged: compare's result; advice: a colleague's answer in lead mode
+  part: 'answer' | 'separate' | 'merged' | 'advice' | 'work';   // separate: one of compare's own answers; merged: compare's result; advice: a colleague's answer in lead mode; work: a member's result in team mode
   group: string | null;              // messages of one compare round, or an advice with the lead's message it belongs to, share it
   askedBy: ProviderId | null; question: string | null;   // advice only: who asked, and what
+  member: string | null; role: string | null;            // team mode: the member (id) who wrote it, and its role id; null otherwise
+  task: string | null; assignedBy: string | null;        // part 'work' only: the task, and the member id that assigned it
+  changed: string[] | null;                              // part 'work' of a writing member: the files it changed (paths in its folder;
+                                                         // "<path> (removed)" for one it removed); null otherwise
   text: string; thinking: string; tools: ToolRun[]; files: FileRef[];
   status: 'queued' | 'running' | 'done' | 'stopped' | 'limit' | 'signed_out' | 'failed' | 'interrupted';
   note: string | null;              // why it ended, in plain words, when status is not done
@@ -163,6 +181,7 @@ export interface Message {
 }
 export interface Approval {
   id: string; conversationId: string; messageId: string; provider: ProviderId; kind: ToolKind; title: string; detail: string;
+  member: string | null;            // team mode: the member whose turn asks; null otherwise
   // title is a short summary; detail is EVERYTHING that will happen, word for word (the whole command, all arguments). What is
   // too long to show (over 64 KB) is refused by the adapter, never cut.
   state: 'pending' | 'allowed' | 'refused' | 'expired'; createdAt: number;
@@ -192,9 +211,10 @@ export type StreamEvent =
    POST   /mcp/:name/login             {returnUrl} -> {url}: OAuth, done once by the runner and used for all three AIs
    POST   /mcp/login/finish            {state, code, iss?} -> McpInfo; pass iss on when the service sends it
    GET    /conversations?q=&archived=0 {conversations: Conversation[]} newest first; q searches titles and message text
-   POST   /conversations               {title?, mode?, participants?, project?, bypass?, servers?}  -> Conversation
+   POST   /conversations               {title?, mode?, participants?, project?, bypass?, servers?, team?: id, members?: [{role, provider, model, effort, name?}]}  -> Conversation
+                                      mode 'team' needs team (a saved team's id) or members (1 to 8; the first leads)
    GET    /conversations/:id           Snapshot
-   PATCH  /conversations/:id           {title?, mode?, rounds?, participants?, archived?, project?, bypass?, servers?} -> Conversation; servers count from the next turn; project only while it has no messages, bypass also while busy (counts from the next approval).
+   PATCH  /conversations/:id           {title?, mode?, rounds?, participants?, members?, archived?, project?, bypass?, servers?} -> Conversation; members: between turns only (409 busy); servers count from the next turn; project only while it has no messages, bypass also while busy (counts from the next approval).
                                       servers: 409 busy while a turn runs (stop it first). Bypass together with servers needs confirm: {bypass: true, servers: string[]}
                                       naming exactly servers + via as they really are, the running turn's included; else 428 {servers: string[]}. The runner checks this itself
    DELETE /conversations/:id           204; refused with 409 while busy
@@ -204,6 +224,17 @@ export type StreamEvent =
    GET    /files/:id                   the file
    POST   /approvals/:id               {allow:boolean} -> Approval; 409 unless pending
    GET    /conversations/:id/events    the stream; ?after=<seq> or Last-Event-ID. The runner ends each stream after 60 s; the browser comes back with its cursor, and is checked again
+
+   Team mode: roles and saved teams (per category)
+   GET    /roles                       {roles: Role[]}: the seven built-ins (lead, designer, coder, workhorse, writer, reviewer, researcher), then the person's own
+   POST   /roles                       {title, brief, writes} -> 201 {role}
+   PATCH  /roles/:id                   {title?, brief?, writes?} -> {role}; a built-in: brief only
+   DELETE /roles/:id                   204; built-ins never; 409 while a saved team or an open conversation uses it
+   GET    /teams                       {teams: Team[]}
+   POST   /teams                       {name, members: [{role, provider, model, effort, name?}]} -> 201 {team}   (1 to 8 members; the first leads)
+   PATCH  /teams/:id                   {name?, members?} -> {team}
+   DELETE /teams/:id                   204
+   In team mode a message that starts with "@<member name or role>" goes straight to that member as a normal turn (no lead).
 
    Skills (per category)
    GET    /skills                      {skills: Skill[]};   GET /skills/:name {skill, text, manifest: {path,size,script}[]}: its SKILL.md and every file

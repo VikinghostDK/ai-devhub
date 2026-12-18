@@ -3,6 +3,14 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.1.0
+
+- Added Team mode. Choose up to eight named members, assign roles and models, and save teams per tab.
+- Added seven built-in roles with editable instructions and support for custom read-only or writing roles.
+- The lead can delegate tasks and check the results. Follow assignments, approvals and changed files in the
+  conversation, or use an @mention to talk directly to a member.
+- Fixed password confirmation when a session needs a fresh password during authenticator setup.
+
 ## 1.0.0
 
 The first public version.

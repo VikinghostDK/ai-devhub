@@ -1,10 +1,10 @@
 // A snapshot for the whole workspace, with the open stream taking precedence over the poll.
 const names = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
 const waiting = (a) => a.state === 'waiting';
-const people = (a) => a.providers.map((id) => names[id] || id).join(', ');
-const label = (a) => (waiting(a) ? 'Needs approval' : 'Working') + (a.providers.length ? ' · ' + people(a) : '');
+const people = (a) => a.members?.length ? a.members.join(', ') : a.providers.map((id) => names[id] || id).join(', ');
+const label = (a) => (waiting(a) ? 'Needs approval' : 'Working') + (people(a) ? ' · ' + people(a) : '');
 
-function snapshot(s) {
+function snapshot(s, team) {
   const cur = s.current;
   const conv = cur?.conversation;
   const items = [];
@@ -16,7 +16,10 @@ function snapshot(s) {
       const poll = active.get(conv.id);
       if (pending.length || running.length || conv.busy) {
         const ids = pending.length ? pending.map((a) => a.provider) : running.map((m) => m.author);
+        const members = pending.length ? pending.map(a => team.memberName(a.member, conv) ||
+          team.speaker(cur.messages.find(m => m.id === a.messageId) || {}, conv)) : running.map(m => team.speaker(m, conv));
         active.set(conv.id, { id: conv.id, title: conv.title, state: pending.length ? 'waiting' : 'working',
+          members: ids.length ? [...new Set(members.filter(Boolean))] : poll?.members || [],
           providers: ids.length ? [...new Set(ids.filter(Boolean))] : poll?.providers || [], since: poll?.since });
       } else active.delete(conv.id);
     }
@@ -30,11 +33,11 @@ export default function activity(ctx, openActivity) {
   const favicon = h('link', { rel: 'icon', type: 'image/svg+xml' });
   const urls = {};
   let lastState = '';
-  function tab(s, items = snapshot(s)) {
+  function tab(s, items = snapshot(s, ctx.team)) {
     const first = items[0];
     const state = first?.state || '';
     const base = (ctx.inFiles() ? ctx.filesTitle || 'Files' : ctx.current()?.title || 'New conversation') + ' — ' + ctx.categoryName() + ' — AI DevHub';
-    const prefix = first ? (waiting(first) ? 'Approval' : '✦') + (first.here ? '' : ' ' + first.category.title) +
+    const prefix = first ? (waiting(first) ? 'Approval' : '✦') + (first.members?.length ? ' ' + people(first) : '') + (first.here ? '' : ' ' + first.category.title) +
       (items.length > 1 ? ' +' + (items.length - 1) : '') + ' · ' : '';
     if (document.title !== prefix + base) document.title = prefix + base;
     if (state === lastState) return;
@@ -56,7 +59,7 @@ export default function activity(ctx, openActivity) {
       ctx.ui.promptBox.close();
       openActivity(button.dataset.category, button.dataset.chat);
     });
-    renderPanel(snapshot(ctx.client.state));
+    renderPanel(snapshot(ctx.client.state, ctx.team));
   }
   const triggers = ['#servers', '#linked'].map((selector) => {
     const b = h('button', { class: 'pulse', hidden: true, 'aria-haspopup': 'dialog', onclick: show });
@@ -116,7 +119,7 @@ export default function activity(ctx, openActivity) {
 
   let previous = '', totals = '', roomsDrawn, listDrawn;
   function draw(s, roomsKey, listKey) {
-    const items = snapshot(s);
+    const items = snapshot(s, ctx.team);
     tab(s, items);
     const key = JSON.stringify(items);
     if (key === previous && roomsDrawn === roomsKey && listDrawn === listKey) return;

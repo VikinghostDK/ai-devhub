@@ -3,7 +3,7 @@
 by Johan L. Vikinghost
 
 AI DevHub is a self-hosted web workspace. One person uses Claude, ChatGPT and Gemini in one place: in one
-conversation, in turn, side by side, or with one AI leading the work and asking the others for advice.
+conversation, in turn, side by side, or as a team with a lead who can delegate work.
 
 It drives the vendors' own command-line programs (Claude Code, Codex CLI and Antigravity CLI), unmodified,
 with the subscriptions you already have. It runs on your own Linux server and is reached through a browser.
@@ -23,6 +23,7 @@ with the subscriptions you already have. It runs on your own Linux server and is
 - [Tabs](#tabs)
 - [Signing the AIs in](#signing-the-ais-in)
 - [Conversations](#conversations)
+- [Team mode](#team-mode)
 - [Files and projects](#files-and-projects)
 - [Servers](#servers)
 - [MCP servers and skills](#mcp-servers-and-skills)
@@ -58,6 +59,8 @@ with the subscriptions you already have. It runs on your own Linux server and is
 | Chat: one conversation, several AIs | Compare: answers side by side, then merged |
 | ![Lead](docs/screenshots/lead.png) | ![Tabs](docs/screenshots/tabs.png) |
 | Lead: one AI works, the others advise | Tabs: separate workspaces |
+| ![Team builder](docs/screenshots/team-builder.png) | ![Team conversation](docs/screenshots/team.png) |
+| Choose members, roles and models | Follow assignments and inspect changed files |
 | ![Signing an AI in](docs/screenshots/ai-sign-in.png) | ![Files](docs/screenshots/files.png) |
 | Signing an AI in from the browser | Files and projects |
 | ![Servers](docs/screenshots/servers.png) | ![MCP servers](docs/screenshots/mcp.png) |
@@ -71,13 +74,14 @@ The screenshots use made-up data.
 
 ## Features
 
-- **Four ways to work with the AIs**, chosen per conversation:
+- **Five ways to work with the AIs**, chosen per conversation:
   - **Solo**: one AI answers.
   - **Round table**: the AIs take turns, each reading the previous replies, for one to five rounds.
   - **Compare**: every AI answers the same message independently, at the same time and read-only; the first AI then
     merges the answers.
   - **Lead**: the first AI does the work and may ask the others for advice. Advisers answer read-only and cannot
     run commands or change files.
+  - **Team** lets a lead assign tasks to named members. Save a team for later or build one for this conversation.
 - **Tabs**: separate workspaces inside the same site, up to 12. Each tab has its own Linux user, its own
   conversations, files, sign-ins and network rules. See [Tabs](#tabs).
 - **Approvals**: by default an AI asks before it runs a command or changes a file, and the request shows the full
@@ -251,6 +255,7 @@ Start a conversation with **New conversation**. Choose the mode and the AIs:
   answer.
 - **Lead** gives the work to the first AI. It may ask the others for advice, and their answers appear in the
   conversation.
+- **Team** lets the lead delegate work in the conversation's folder. See [Team mode](#team-mode).
 
 You can stop an answer at any time. Conversations can be archived, renamed and searched.
 
@@ -259,6 +264,27 @@ shows everything that will happen, word for word. Approve it or refuse it.
 
 **Bypass.** The **Bypass** switch in the header lets an AI do what its box allows without asking. It is off for
 every new conversation. Read [Security](#security) before you turn it on. Bypass does not widen the box.
+
+## Team mode
+
+Choose **Team** in the mode menu beside the message box. Select a member to set their name, role, AI, model
+and effort. The first member leads. To change the lead, select another member and choose **Make this member
+the lead**. A team can have up to eight members, including several using the same AI or role. Each has a separate
+session in the conversation.
+
+Open **Roles** to edit the instructions for Lead, Designer, Coder, Workhorse, Writer, Reviewer or Researcher.
+You can also create a role and choose whether it can write. **Save team** keeps a reusable copy in this tab.
+Choose **Use team** to apply the roster. You can edit members between replies. Changing a saved team leaves
+existing conversations alone.
+
+Try asking “Have the coder write a launch checklist and the reviewer look for missing steps.” Expand an
+assignment to see the task, response and any reported file changes. Start a message with a name such as
+`@Sam Lee` or a role such as `@reviewer` to speak to that member directly.
+
+Up to three readers can work alongside one writer. Writers take turns in the same folder and follow the
+conversation's approval and Bypass settings. The lead waits for writing assignments. Each message allows
+16 assignments with up to 30 minutes per assignment and a two-hour team budget. **Stop** cancels the team's work.
+Each member uses the subscription for its AI, so one message can use several turns of your allowance.
 
 ## Files and projects
 

@@ -2,6 +2,7 @@
 // Model lists come from the runner (ProviderStatus.models); entries that follow the newest have
 // `resolves` set (the model they mean right now), everything else is a pinned, exact model.
 
+const { default: team } = await import('./team.js' + new URL(import.meta.url).search);
 const VENDORS = ['Anthropic', 'OpenAI', 'Google'];
 
 export default function models(ctx) {
@@ -38,9 +39,12 @@ export default function models(ctx) {
   }
 
   const conv = () => ctx.current();
-  const parts = () => (conv() ? conv().participants : defaults());
+  const parts = () => currentMode() === 'team' ? ctx.team.members() : conv() ? conv().participants : defaults();
   const currentMode = () => (conv() ? conv().mode : localMode);
   const mode = $('.mode select');
+  if (!mode.querySelector('[value=team]')) mode.append(h('option', { value: 'team', text: 'Team' }));
+  mode.querySelector('[value=team]').disabled = false;
+  mode.querySelector('[value=team]').textContent = 'Team';
   for (const option of mode.options) {
     if (['compare', 'lead'].includes(option.value)) {
       option.disabled = false;
@@ -48,6 +52,17 @@ export default function models(ctx) {
     }
   }
   let saving = false;
+  ctx.team = team(ctx, { PROVIDERS, NAMES, startModel, list, parts, currentMode, ruleName, follows,
+    setLocal(members) { localMode = 'team'; local = uniqueProviders(members); } });
+
+  function uniqueProviders(members) {
+    return members.filter((p, i) => members.findIndex(x => x.provider === p.provider) === i)
+      .map(({ provider, model, effort }) => ({ provider, model, effort }));
+  }
+
+  function creation() {
+    return currentMode() === 'team' ? ctx.team.creation() : { mode: currentMode(), participants: parts() };
+  }
 
   async function save(next, patch = {}) {
     if (saving) { paint(); return; }
@@ -198,14 +213,19 @@ export default function models(ctx) {
   }
 
   function open() {
+    if (currentMode() === 'team') return ctx.team.open();
     agentsView();
     pick.showModal();
   }
 
   /** The conversation mode, as in the design: Solo keeps one AI, Round table with one brings in all. */
   function setMode(m) {
-    if (saving || !['solo', 'round', 'compare', 'lead'].includes(m)) { mode.value = currentMode(); return; }
-    const cur = parts();
+    if (saving || !['solo', 'round', 'compare', 'lead', 'team'].includes(m)) { mode.value = currentMode(); return; }
+    if (m === 'team') {
+      mode.value = currentMode();
+      return ctx.team.open();
+    }
+    const cur = currentMode() === 'team' ? uniqueProviders(parts()) : parts();
     let next = cur;
     if (m === 'solo') next = cur.slice(0, 1);
     else if (cur.length === 1) {
@@ -250,6 +270,6 @@ export default function models(ctx) {
   $('#versions').prepend(icon('restore', 16));
   $('#versions').onclick = showUpdates;
 
-  return { open, paint, setMode, defaults, localMode: () => localMode, saving: () => saving, showUpdates, isOpen: () => pick.open,
-    reset() { local = null; localMode = 'solo'; } };
+  return { open, paint, setMode, defaults, parts, creation, localMode: () => localMode, saving: () => saving, showUpdates, isOpen: () => pick.open,
+    reset() { local = null; localMode = 'solo'; ctx.team.reset(); } };
 }

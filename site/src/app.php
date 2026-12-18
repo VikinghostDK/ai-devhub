@@ -393,8 +393,10 @@ function aiws_api_activity(): never
             if (!is_array($a) || !is_string($a['id'] ?? null) || !preg_match('/^' . AIWS_ID . '$/D', $a['id'])) continue;
             if (!in_array($a['state'] ?? null, ['working', 'waiting'], true)) continue;
             $providers = array_values(array_unique(array_filter((array) ($a['providers'] ?? []), fn($p) => in_array($p, ['claude', 'chatgpt', 'gemini'], true))));
+            // Team mode: the names of the members working (at most 8, plain short strings).
+            $members = array_values(array_slice(array_map(fn($m) => mb_substr($m, 0, 60), array_filter((array) ($a['members'] ?? []), 'is_string')), 0, 8));
             $list[] = ['id' => $a['id'], 'title' => is_string($a['title'] ?? null) ? mb_substr($a['title'], 0, 200) : '',
-                'state' => $a['state'], 'providers' => $providers, 'since' => is_int($a['since'] ?? null) || is_float($a['since'] ?? null) ? (int) $a['since'] : null];
+                'state' => $a['state'], 'providers' => $providers, 'members' => $members, 'since' => is_int($a['since'] ?? null) || is_float($a['since'] ?? null) ? (int) $a['since'] : null];
         }
         $out[$category] = $list;
     }

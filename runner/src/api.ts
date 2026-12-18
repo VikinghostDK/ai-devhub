@@ -364,6 +364,19 @@ export function createApi(engine: Engine, o: ApiOptions) {
       if (m === 'DELETE') { await engine.mcp.remove(seg[1]); return send(res, 204); }
     }
     if (seg[0] === 'mcp' && seg.length === 1 && m === 'GET') return send(res, 200, await engine.mcp.list());
+    // Team mode: roles and saved teams.
+    if (seg[0] === 'roles') {
+      if (seg.length === 1 && m === 'GET') return send(res, 200, { roles: engine.roles.list() });
+      if (seg.length === 1 && m === 'POST') return send(res, 201, { role: engine.roles.add(await body()) });
+      if (seg.length === 2 && m === 'PATCH') return send(res, 200, { role: engine.roles.patch(seg[1], await body()) });
+      if (seg.length === 2 && m === 'DELETE') { engine.roles.remove(seg[1]); return send(res, 204); }
+    }
+    if (seg[0] === 'teams') {
+      if (seg.length === 1 && m === 'GET') return send(res, 200, { teams: engine.teams.list() });
+      if (seg.length === 1 && m === 'POST') return send(res, 201, { team: engine.teams.add(await body()) });
+      if (seg.length === 2 && m === 'PATCH') return send(res, 200, { team: engine.teams.patch(seg[1], await body()) });
+      if (seg.length === 2 && m === 'DELETE') { engine.teams.remove(seg[1]); return send(res, 204); }
+    }
     if (seg[0] === 'skills') {
       const sk = engine.skills;
       if (seg.length === 1 && m === 'GET') return send(res, 200, sk.list());

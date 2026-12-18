@@ -228,6 +228,45 @@ test('servers: add, check, confirm, connect to a conversation; names outside the
     eq(204, $b->request('DELETE', '/api/personal/servers/web', ['headers' => ["X-CSRF-Token: $csrf"]])['status']);
 });
 
+suite('team mode');
+
+test('roles and saved teams pass through with session, CSRF and tab checks; odd ids never reach the runner', function () {
+    $b = fs_user();
+    $csrf = $b->csrf();
+    eq(401, (new Browser())->get('/api/personal/roles')['status'], 'signed out');
+    eq('lead', json_decode($b->get('/api/personal/roles')['body'], true)['roles'][0]['id']);
+    $from = count(h_runner_log('personal'));
+    eq(403, $b->request('POST', '/api/personal/roles', ['body' => '{"title":"Tester"}', 'headers' => ['Content-Type: application/json']])['status'], 'no CSRF');
+    eq(403, $b->request('POST', '/api/personal/teams', ['body' => '{"name":"x"}', 'headers' => ['Content-Type: application/json']])['status'], 'no CSRF');
+    eq([], fs_log_since('personal', $from), 'nothing reached the runner without CSRF');
+    $r = $b->write('POST', '/api/personal/roles', ['title' => 'Tester', 'brief' => 'Tries things.', 'writes' => false], $csrf);
+    eq(201, $r['status']);
+    $role = json_decode($r['body'], true)['role'];
+    eq('Tries things better.', json_decode($b->write('PATCH', "/api/personal/roles/{$role['id']}", ['brief' => 'Tries things better.'], $csrf)['body'], true)['role']['brief']);
+    $members = [['role' => 'lead', 'provider' => 'claude', 'model' => 'm', 'effort' => null], ['role' => $role['id'], 'provider' => 'gemini', 'model' => 'g', 'effort' => 'high']];
+    $t = $b->write('POST', '/api/personal/teams', ['name' => 'Crew', 'members' => $members], $csrf);
+    eq(201, $t['status']);
+    $team = json_decode($t['body'], true)['team'];
+    eq($members, last_runner_body('personal', 'POST', '/teams')['body']['members'], 'members reach the runner as sent');
+    eq('Crew 2', json_decode($b->write('PATCH', "/api/personal/teams/{$team['id']}", ['name' => 'Crew 2'], $csrf)['body'], true)['team']['name']);
+    eq(['Crew 2'], array_column(json_decode($b->get('/api/personal/teams')['body'], true)['teams'], 'name'));
+    $c = $b->write('POST', '/api/personal/conversations', ['mode' => 'team', 'team' => $team['id']], $csrf);
+    eq(201, $c['status'], 'a team conversation starts through the usual route');
+    eq($team['id'], last_runner_body('personal', 'POST', '/conversations')['body']['team']);
+    eq(405, $b->write('PUT', "/api/personal/teams/{$team['id']}", [], $csrf)['status'], 'only the contract\'s methods');
+    eq(405, $b->get("/api/personal/roles/{$role['id']}")['status']);
+    $from = count(h_runner_log('personal'));
+    foreach (['..', 'a%2F..', 'a.b', 'a;b', str_repeat('a', 65), 'x%00'] as $bad) {
+        ok(in_array($b->write('PATCH', "/api/personal/roles/$bad", ['brief' => 'x'], $csrf)['status'], [400, 404], true), "role $bad");
+        ok(in_array($b->write('DELETE', "/api/personal/teams/$bad", [], $csrf)['status'], [400, 404], true), "team $bad");
+    }
+    eq([], fs_log_since('personal', $from), 'odd ids never reached the runner');
+    eq(404, $b->get('/api/nosuchtab/roles')['status'], 'a tab not in the registry');
+    eq(204, $b->request('DELETE', "/api/personal/teams/{$team['id']}", ['headers' => ["X-CSRF-Token: $csrf"]])['status']);
+    eq(204, $b->request('DELETE', "/api/personal/roles/{$role['id']}", ['headers' => ["X-CSRF-Token: $csrf"]])['status']);
+    eq(409, $b->request('DELETE', '/api/personal/roles/lead', ['headers' => ["X-CSRF-Token: $csrf"]])['status'], 'the runner\'s answer comes back as it is');
+});
+
 suite('bypass guard and project names');
 
 function last_runner_body(string $cat, string $method, string $prefix): ?array

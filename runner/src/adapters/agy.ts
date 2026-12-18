@@ -12,7 +12,7 @@ import { openTurnMcp } from '../mcp-turn.ts';
 import {
   OutputBuffer, capOutput, changedImages, exitFallback, insideDir, listImages, localId, pct,
   scratchDir, stateFolder, STOP_GRACE_MS, turnCore, withTimeout, type AdapterDeps, turnSsh, withSsh, bookOf, pickModel,
-  turnDir, withSkills, fullDetail, freePath, freePattern, accountBox, ptyCommand, type AccountAccess, stateBinds, openColleagues, withColleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, projectShield, withShield,
+  turnDir, withSkills, fullDetail, freePath, freePattern, accountBox, ptyCommand, type AccountAccess, stateBinds, openColleagues, withColleagues, standingInstructions, type Colleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, projectShield, withShield,
 } from './common.ts';
 import { imageCollector, openImageChecked } from './output.ts';
 import { skillCall, slashText, plainText, skillsMount } from './skills.ts';
@@ -99,7 +99,8 @@ const isObjLike = (x: unknown): x is Record<string, unknown> => typeof x === 'ob
 // agy names an MCP tool mcp_<server>_<tool>; no server of a person may start with "aiws" (mcp-turn.ts).
 export const AGY_COLLEAGUE_SLICE_S = 160;
 const COLLEAGUE_AGY = `mcp_${COLLEAGUE_SERVER}_${COLLEAGUE_TOOL_NAME}`;
-const isColleague = (t: any) => t?.name === COLLEAGUE_AGY || t?.title === `Run ${COLLEAGUE_AGY}`;
+const ASSIGN_AGY = `mcp_${COLLEAGUE_SERVER}_assign`;
+const isColleague = (t: any) => [COLLEAGUE_AGY, ASSIGN_AGY].includes(t?.name) || [`Run ${COLLEAGUE_AGY}`, `Run ${ASSIGN_AGY}`].includes(t?.title);
 
 export function createAgyAdapter(deps: AgyDeps): Adapter {
   const gemini = () => stateFolder(deps, '.gemini');
@@ -180,6 +181,7 @@ export function createAgyAdapter(deps: AgyDeps): Adapter {
     let ctx: { used: number | null; size: number | null } = { used: null, size: null };
     const imagesBefore = listImages(req.cwd);
 
+    let colleagues: Colleagues | null = null;
     const finish = (e: TurnEnd, usage?: any) => {
       if (core.ended) return;
       try {
@@ -297,7 +299,7 @@ export function createAgyAdapter(deps: AgyDeps): Adapter {
       catch (e) { core.end({ status: 'failed', message: `Gemini: the turn could not be prepared: ${(e as Error).message}` }); return; }
       // agy gives an MCP tool call 3 minutes and no more (measured: "context deadline exceeded" at 3m0s; progress does not
       // extend it), so the tool hands back a ticket every 160 s and the AI calls again to keep waiting.
-      try { turnMcp = withColleagues(turnMcp, await openColleagues(deps, req, core, AGY_COLLEAGUE_SLICE_S)); }
+      try { colleagues = await openColleagues(deps, req, core, AGY_COLLEAGUE_SLICE_S); turnMcp = withColleagues(turnMcp, colleagues); }
       catch (e) { turnMcp.close(); core.end({ status: 'failed', message: `Gemini: the turn could not be prepared: ${(e as Error).message}` }); return; }
       core.done.then(() => turnMcp.close());
       try { p = deps.launcher(argv('acp'), withShield(withMcp(withSsh(withSkills(box(req.cwd, req.writable, b), skillsMount(deps, req, 'agents')), ssh), turnMcp), shield)); }
@@ -333,7 +335,8 @@ export function createAgyAdapter(deps: AgyDeps): Adapter {
         if (core.stopped) { finish({ status: 'stopped' }); return; }
         // "/name" of an enabled skill becomes agy's own command call; any other leading slash stays text.
         const call = skillCall(req.prompt, req.skillsDir);
-        const lead = fresh && req.instructions ? req.instructions : '';
+        const standing = standingInstructions(req);
+        const lead = fresh && standing ? standing : '';
         const prompt: any[] = call
           ? [{ type: 'text', text: slashText(call) }, ...(lead ? [{ type: 'text', text: lead }] : [])]
           : [{ type: 'text', text: plainText(lead ? `${lead}\n\n${req.prompt}` : req.prompt) }];
@@ -345,7 +348,13 @@ export function createAgyAdapter(deps: AgyDeps): Adapter {
           prompt.push({ type: 'resource_link', uri: pathToFileURL(a).href, name: path.basename(a) });
         }
         prompting = true;
-        const res = await rpc.request('session/prompt', { sessionId, prompt });
+        let res = await rpc.request('session/prompt', { sessionId, prompt });
+        // Results the lead did not wait for come back as a follow-up message in the same session.
+        while (res?.stopReason === 'end_turn' && colleagues && !core.stopped) {
+          const later = await colleagues.undelivered();
+          if (!later || core.stopped) break;
+          res = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: `Results have arrived.\n\n${later}` }] });
+        }
         prompting = false;
         const sr = res?.stopReason;
         if (sr === 'cancelled') finish(core.stopped ? { status: 'stopped' } : { status: 'failed', message: 'Gemini cancelled the turn' }, res?.usage);

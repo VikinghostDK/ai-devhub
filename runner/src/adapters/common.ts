@@ -626,12 +626,14 @@ export function withColleagues<T extends { servers: McpServer[]; binds: Bind[]; 
 
 export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: TurnCore, sliceS = 0): Promise<Colleagues> {
   const who = (req.colleagues ?? []).filter(c => c in PROVIDER_NAMES);
-  if (!who.length) return { server: null, binds: [], close() {}, undelivered: async () => null };
+  // Team mode, the lead only: assign(member, task, wait?). A member's own turn has no such tool.
+  const team = req.team?.lead ? (req.team.others ?? []) : [];
+  if (!who.length && !team.length) return { server: null, binds: [], close() {}, undelivered: async () => null };
   const dir = turnDir(deps, req.turnId);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const host = process.platform === 'win32' ? `\\\\.\\pipe\\aiws-colleague-${process.pid}-${localId('c')}` : path.join(dir, 'colleague.sock');
   if (process.platform !== 'win32') fs.rmSync(host, { force: true });
-  type Ask = { to: string; done: { text: string; failed: boolean } | null; waiters: Set<() => void>; started: number; delivered: boolean };
+  type Ask = { label: string; kind: 'ask' | 'assign'; done: { text: string; failed: boolean } | null; waiters: Set<() => void>; started: number; delivered: boolean };
   const asks = new Map<string, Ask>();
   const srv = net.createServer(conn => {
     conn.setEncoding('utf8');
@@ -645,33 +647,54 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let m: any; try { m = JSON.parse(line); } catch { continue; }
-        const to = String(m?.who ?? '');
-        if (!who.includes(to as any)) { reply({ id: m?.id, done: true, failed: true, text: 'that is not a colleague in this turn' }); continue; }
         let ticket = typeof m.ticket === 'string' && asks.has(m.ticket) ? m.ticket : '';
-        if (!ticket) {
+        if (m?.op === 'assign') {
+          if (!team.length) { reply({ id: m?.id, done: true, failed: true, text: 'only the lead of a team can assign work' }); continue; }
+          if (!ticket) {
+            const to = String(m.to ?? '');
+            const mate = team.find(t => t.id === to) ?? team.find(t => t.role === to);
+            if (!mate) { reply({ id: m.id, done: true, failed: true, text: 'that is not a member of this team' }); continue; }
+            const task = String(m.task ?? '').trim().slice(0, QUESTION_MAX);
+            if (!task) { reply({ id: m.id, done: true, failed: true, text: 'there was no task' }); continue; }
+            const label = team.find(t => t.id === to)?.name ?? mate.title;
+            ticket = localId('assign');
+            const a: Ask = { label, kind: 'assign', done: null, waiters: new Set(), started: Date.now(), delivered: false };
+            asks.set(ticket, a);
+            const title = `Assigned ${label}: ${task.replace(/\s+/g, ' ')}`;
+            core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: 'running' });
+            core.onAnswer(ticket, (text, failed) => {
+              a.done = { text, failed };
+              core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: failed ? 'failed' : 'done', output: capOutput(text) });
+              for (const w of [...a.waiters]) w();
+            });
+            core.emit({ type: 'assign', id: ticket, to, task, wait: m.wait !== false });
+          }
+        } else if (!ticket) {
+          const to = String(m?.who ?? '');
+          if (!who.includes(to as any)) { reply({ id: m?.id, done: true, failed: true, text: 'that is not a colleague in this turn' }); continue; }
           const question = String(m.question ?? '').trim().slice(0, QUESTION_MAX);
           if (!question) { reply({ id: m.id, done: true, failed: true, text: 'there was no question' }); continue; }
           ticket = localId('ask');
-          const a: Ask = { to, done: null, waiters: new Set(), started: Date.now(), delivered: false };
+          const a: Ask = { label: PROVIDER_NAMES[to], kind: 'ask', done: null, waiters: new Set(), started: Date.now(), delivered: false };
           asks.set(ticket, a);
           const title = `Asked ${PROVIDER_NAMES[to]}: ${question.replace(/\s+/g, ' ')}`;
           core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: 'running' });
           core.onAnswer(ticket, (text, failed) => {
             a.done = { text, failed };
             core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: failed ? 'failed' : 'done', output: capOutput(text) });
-            for (const w of a.waiters) w();
+            for (const w of [...a.waiters]) w();
           });
           core.emit({ type: 'ask', id: ticket, to: to as any, question });
         }
         const a = asks.get(ticket)!;
         const id = m.id;
-        const send = () => { a.delivered = true; reply({ id, ticket, done: true, text: a.done!.text, failed: a.done!.failed }); };
+        const send = () => { a.delivered = true; reply({ id, ticket, label: a.label, done: true, text: a.done!.text, failed: a.done!.failed }); };
         if (a.done) { send(); continue; }
         let timer: NodeJS.Timeout | null = null;
         const w = () => { if (timer) clearTimeout(timer); a.waiters.delete(w); send(); };
         a.waiters.add(w);
         const waitMs = Number(m.waitMs) || 0;
-        if (waitMs > 0) timer = setTimeout(() => { a.waiters.delete(w); reply({ id, ticket, done: false, elapsedS: Math.round((Date.now() - a.started) / 1000) }); }, waitMs);
+        if (waitMs > 0) timer = setTimeout(() => { a.waiters.delete(w); reply({ id, ticket, label: a.label, done: false, elapsedS: Math.round((Date.now() - a.started) / 1000) }); }, waitMs);
       }
     });
   });
@@ -682,7 +705,7 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
     name: COLLEAGUE_SERVER,
     command: deps.boxed ? 'node' : process.execPath,
     args: [deps.boxed ? COLLEAGUE_IN_BOX : COLLEAGUE_SCRIPT],
-    env: { AIWS_COLLEAGUE_SOCKET: inBox, AIWS_COLLEAGUES: who.join(','), ...(sliceS > 0 ? { AIWS_COLLEAGUE_SLICE_S: String(sliceS) } : {}) },
+    env: { AIWS_COLLEAGUE_SOCKET: inBox, AIWS_COLLEAGUES: who.join(','), ...(team.length ? { AIWS_TEAM: JSON.stringify(team.map(t => ({ id: t.id, name: t.name, role: t.role, title: t.title, brief: t.brief, writes: t.writes, ai: t.ai }))) } : {}), ...(sliceS > 0 ? { AIWS_COLLEAGUE_SLICE_S: String(sliceS) } : {}) },
   };
   const binds: Bind[] = deps.boxed ? [{ src: COLLEAGUE_SCRIPT, dest: COLLEAGUE_IN_BOX, mode: 'ro' }, { src: host, dest: COLLEAGUE_SOCK_IN_BOX, mode: 'rw' }] : [];
   const undelivered = async (): Promise<string | null> => {
@@ -690,7 +713,9 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
     if (!open.length) return null;
     await Promise.all(open.map(a => a.done ? null : new Promise<void>(r => a.waiters.add(() => r()))));
     for (const a of open) a.delivered = true;
-    return open.map(a => a.done!.failed ? `${PROVIDER_NAMES[a.to]} could not answer: ${a.done!.text}.` : `${PROVIDER_NAMES[a.to]} answers:\n\n${a.done!.text}`).join('\n\n');
+    return open.map(a => a.kind === 'assign'
+      ? (a.done!.failed ? `${a.label} could not do the task: ${a.done!.text}.` : `${a.label} finished the task.\n\n${a.done!.text}`)
+      : (a.done!.failed ? `${a.label} could not answer: ${a.done!.text}.` : `${a.label} answers:\n\n${a.done!.text}`)).join('\n\n');
   };
   return { server, binds, close() { srv.close(); if (process.platform !== 'win32') fs.rmSync(host, { force: true }); }, undelivered };
 }
@@ -714,4 +739,12 @@ export function ptyCommand(cmd: string[]): string[] {
 export function accountBox(deps: AdapterDeps, folder: string, env: Record<string, string>, extra: Bind[] = []): SandboxOptions {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   return { cwd: scratchDir(deps), writable: false, home: deps.home, binds: [{ src: folder, mode: 'rw' }, ...extra], env: { SHELL: '/bin/sh', TERM: 'xterm-256color', ...env } };
+}
+
+// Team mode: the instructions a member's turn starts with, the role brief beside the room's own; each adapter puts
+// them where its program reads standing instructions (never into the project's or the program's own files).
+export function standingInstructions(req: TurnRequest): string {
+  const t = req.team;
+  const role = t && t.brief ? `You are ${t.self.name} in a team${t.lead ? ', and you lead it' : ''}. Your role: ${t.brief}` : '';
+  return [req.instructions, role].filter(Boolean).join('\n\n');
 }

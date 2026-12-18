@@ -20,7 +20,7 @@ export default function servers(ctx) {
   const endpoint = (s) => h('div', { class: 'endpoint' }, icon('server', 19), h('strong', { text: s.name }), s.host ? h('code', { text: address(s) + via(s) }) : null);
   const serverBack = () => button('list', 'Servers', 'back', 'serverBack');
   const actions = (...content) => h('div', { class: 'fileActions' }, content);
-  const agentName = () => { const c = conv(); return NAMES[c ? c.participants[0].provider : ctx.models.defaults()[0].provider]; };
+  const agentName = () => { const first = ctx.models.parts()[0]; return first.name || NAMES[first.provider]; };
 
   function serverDialog(title, body, act) {
     dialog(title, body, act);
@@ -53,7 +53,7 @@ export default function servers(ctx) {
       button('run', h('span', {}, 'Run', h('span', { class: 'wide', text: ' command' })), 'tool', 'plain', 'Run command on a server'),
       button('copy', 'Copy file', 'copy', 'plain', 'Copy file between project and server'),
     ] : []);
-    $('#chat textarea').placeholder = items.length ? 'Message or @' + (items[0].name.length > 14 ? 'server' : items[0].name) + ' run uptime' : 'Message the group…';
+    if (!ctx.team.enabled()) $('#chat textarea').placeholder = items.length ? 'Message or @' + (items[0].name.length > 14 ? 'server' : items[0].name) + ' run uptime' : 'Message the group…';
     if (bottom) scroll.scrollTop = scroll.scrollHeight;
   }
   $('#servers').onclick = async () => { if (await ctx.ensureConversation()) serverList(); };

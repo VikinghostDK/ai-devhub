@@ -33,6 +33,8 @@ function signedIn(si) {
   if (pr) Object.assign(pr, { signedIn: true, detail: null });
 }
 const servers = new Map(); // id -> { conv, messages: [], approvals: [] }
+const roles = new Map(['lead', 'designer', 'coder', 'workhorse', 'writer', 'reviewer', 'researcher'].map((r) => [r, { id: r, title: r[0].toUpperCase() + r.slice(1), brief: '', writes: !['reviewer', 'researcher'].includes(r), builtin: true }]));
+const teams = new Map();
 const files = new Map();
 const events = []; // { seq, conv, event, data }
 const subscribers = new Set();
@@ -157,6 +159,14 @@ const server = http.createServer(async (req, res) => {
 
   const route = `${req.method} /${p.map((s, i) => (i % 2 === 1 ? ':' : s)).join('/')}`;
   switch (route) {
+    case 'GET /roles': return json(res, 200, { roles: [...roles.values()] });
+    case 'POST /roles': { const r = { id: id('r'), title: body.title, brief: body.brief, writes: !!body.writes, builtin: false }; roles.set(r.id, r); return json(res, 201, { role: r }); }
+    case 'PATCH /roles/:': { const r = roles.get(p[1]); if (!r) return fail(res, 404, 'not_found', 'No such role.'); Object.assign(r, body); return json(res, 200, { role: r }); }
+    case 'DELETE /roles/:': if (roles.get(p[1])?.builtin) return fail(res, 409, 'builtin', 'A built-in role stays.'); roles.delete(p[1]); res.writeHead(204); return res.end();
+    case 'GET /teams': return json(res, 200, { teams: [...teams.values()] });
+    case 'POST /teams': { const t = { id: id('t'), name: body.name, members: body.members || [] }; teams.set(t.id, t); return json(res, 201, { team: t }); }
+    case 'PATCH /teams/:': { const t = teams.get(p[1]); if (!t) return fail(res, 404, 'not_found', 'No such team.'); Object.assign(t, body); return json(res, 200, { team: t }); }
+    case 'DELETE /teams/:': teams.delete(p[1]); res.writeHead(204); return res.end();
     case 'GET /servers': return json(res, 200, { servers: [...servers.values()] });
     case 'POST /servers': {
       if (!/^[a-z0-9-]{1,32}$/.test(body.name || '')) return fail(res, 400, 'bad_name', 'Bad name.');
@@ -183,7 +193,7 @@ const server = http.createServer(async (req, res) => {
         if (!conv.busy && !waiting.length) continue;
         const running = messages.filter((m) => m.status === 'running');
         out.push({ id: conv.id, title: conv.title, state: waiting.length ? 'waiting' : 'working',
-          providers: [...new Set((waiting.length ? waiting : running).map((x) => x.provider || x.author))], since: running[0]?.createdAt ?? now() });
+          providers: [...new Set((waiting.length ? waiting : running).map((x) => x.provider || x.author))], members: [...new Set(running.map((x) => x.member).filter(Boolean))], since: running[0]?.createdAt ?? now() });
       }
       return json(res, 200, { conversations: out });
     }
@@ -264,7 +274,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { conversations: list });
     }
     case 'POST /conversations': {
-      if (body.mode && !['solo', 'round', 'compare', 'lead'].includes(body.mode)) return fail(res, 400, 'bad_request', 'No such mode.');
+      if (body.mode && !['solo', 'round', 'compare', 'lead', 'team'].includes(body.mode)) return fail(res, 400, 'bad_request', 'No such mode.');
       if (body.mode === 'compare' && (body.participants || []).length < 2) return fail(res, 400, 'too_few', 'Compare needs at least two AIs.');
       const need = body.bypass ? confirmFails(body.servers || [], body.confirm) : null;
       if (need) return json(res, 428, { error: { code: 'confirm', message: 'Bypass with servers needs a clear yes.' }, servers: need });

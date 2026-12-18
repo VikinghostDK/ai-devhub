@@ -3,10 +3,10 @@
 // one tick, so a snapshot and the event cursor always agree.
 import { DatabaseSync } from 'node:sqlite';
 import type {
-  Approval, Conversation, FileRef, McpServer, Message, Mode, Participant, ProviderId, ToolRun,
+  Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProviderId, Role, Team, ToolRun,
 } from './contract.ts';
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export interface StoredEvent { seq: number; conversationId: string; messageId: string | null; event: string; data: unknown }
 // root: the folder the file lives in, as an /fs path: "projects/<name>" or "conversations/<id>".
@@ -147,7 +147,24 @@ const SCHEMA_V10 = `
   ALTER TABLE messages ADD COLUMN question TEXT
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10]; // MIGRATIONS[i] takes a database from version i to i + 1
+// Version 11 (team mode): a conversation's members; who wrote a message in a team (member, role) and, for a
+// member's work, its task and who assigned it; the member an approval belongs to; the person's own roles (and
+// the briefs of the built-in ones they changed), and saved teams. Existing rows keep NULL / '[]': untouched.
+const SCHEMA_V11 = `
+  ALTER TABLE conversations ADD COLUMN members TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE messages ADD COLUMN member TEXT;
+  ALTER TABLE messages ADD COLUMN role TEXT;
+  ALTER TABLE messages ADD COLUMN task TEXT;
+  ALTER TABLE messages ADD COLUMN assigned_by TEXT;
+  ALTER TABLE messages ADD COLUMN changed TEXT;
+  ALTER TABLE approvals ADD COLUMN member TEXT;
+  CREATE TABLE roles (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, brief TEXT NOT NULL, writes INTEGER NOT NULL, builtin INTEGER NOT NULL,
+    created_at INTEGER NOT NULL);
+  CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11]; // MIGRATIONS[i] takes a database from version i to i + 1
 
 export class Store {
   db: DatabaseSync;
@@ -216,14 +233,16 @@ export class Store {
       id: r.id, title: r.title, mode: r.mode as Mode, rounds: Number(r.rounds),
       participants: JSON.parse(r.participants) as Participant[], archived: !!r.archived,
       createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), busy: false,
-      project: r.project ?? null, bypass: !!r.bypass, servers: JSON.parse(r.servers ?? '[]') as string[],
+      project: r.project ?? null, bypass: !!r.bypass, servers: JSON.parse(r.servers ?? '[]') as string[], via: [],
+      members: JSON.parse(r.members ?? '[]') as Member[],
     };
   }
 
   insertConversation(c: Conversation): void {
-    this.db.prepare(`INSERT INTO conversations (id, title, mode, rounds, participants, archived, created_at, updated_at, project, bypass, servers)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(c.id, c.title, c.mode, c.rounds, JSON.stringify(c.participants),
-      c.archived ? 1 : 0, c.createdAt, c.updatedAt, c.project ?? null, c.bypass ? 1 : 0, JSON.stringify(c.servers ?? []));
+    this.db.prepare(`INSERT INTO conversations (id, title, mode, rounds, participants, archived, created_at, updated_at, project, bypass, servers, members)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(c.id, c.title, c.mode, c.rounds, JSON.stringify(c.participants),
+      c.archived ? 1 : 0, c.createdAt, c.updatedAt, c.project ?? null, c.bypass ? 1 : 0, JSON.stringify(c.servers ?? []),
+      JSON.stringify(c.members ?? []));
   }
 
   getConversation(id: string): Conversation | null {
@@ -231,7 +250,7 @@ export class Store {
     return r ? this.toConversation(r) : null;
   }
 
-  updateConversation(id: string, f: Partial<Pick<Conversation, 'title' | 'mode' | 'rounds' | 'participants' | 'archived' | 'updatedAt' | 'project' | 'bypass' | 'servers'>>): void {
+  updateConversation(id: string, f: Partial<Pick<Conversation, 'title' | 'mode' | 'rounds' | 'participants' | 'archived' | 'updatedAt' | 'project' | 'bypass' | 'servers' | 'members'>>): void {
     const sets: string[] = [];
     const vals: any[] = [];
     if (f.title !== undefined) { sets.push('title = ?'); vals.push(f.title); }
@@ -243,6 +262,7 @@ export class Store {
     if (f.project !== undefined) { sets.push('project = ?'); vals.push(f.project); }
     if (f.bypass !== undefined) { sets.push('bypass = ?'); vals.push(f.bypass ? 1 : 0); }
     if (f.servers !== undefined) { sets.push('servers = ?'); vals.push(JSON.stringify(f.servers)); }
+    if (f.members !== undefined) { sets.push('members = ?'); vals.push(JSON.stringify(f.members)); }
     if (!sets.length) return;
     vals.push(id);
     this.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
@@ -334,16 +354,20 @@ export class Store {
     return {
       n: Number(r.n), id: r.id, conversationId: r.conversation_id, author: r.author, model: r.model ?? null,
       part: r.part ?? 'answer', group: r.group_id ?? null, askedBy: r.asked_by ?? null, question: r.question ?? null,
+      member: r.member ?? null, role: r.role ?? null, task: r.task ?? null, assignedBy: r.assigned_by ?? null,
+      changed: r.changed == null ? null : JSON.parse(r.changed) as string[],
       text, thinking, tools: JSON.parse(r.tools) as ToolRun[], files: this.filesForMessage(r.id),
       status: r.status, note: r.note ?? null, createdAt: Number(r.created_at),
       finishedAt: r.finished_at == null ? null : Number(r.finished_at),
     };
   }
 
-  insertMessage(m: Omit<Message, 'files' | 'part' | 'group' | 'askedBy' | 'question'> & Partial<Pick<Message, 'part' | 'group' | 'askedBy' | 'question'>>): StoredMessage {
-    this.db.prepare(`INSERT INTO messages (id, conversation_id, author, model, text, thinking, tools, status, note, created_at, finished_at, part, group_id, asked_by, question)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.id, m.conversationId, m.author, m.model, m.text, m.thinking,
-      JSON.stringify(m.tools), m.status, m.note, m.createdAt, m.finishedAt, m.part ?? 'answer', m.group ?? null, m.askedBy ?? null, m.question ?? null);
+  insertMessage(m: Omit<Message, 'files' | 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy' | 'changed'>
+    & Partial<Pick<Message, 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy'>>): StoredMessage {
+    this.db.prepare(`INSERT INTO messages (id, conversation_id, author, model, text, thinking, tools, status, note, created_at, finished_at, part, group_id, asked_by, question, member, role, task, assigned_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.id, m.conversationId, m.author, m.model, m.text, m.thinking,
+      JSON.stringify(m.tools), m.status, m.note, m.createdAt, m.finishedAt, m.part ?? 'answer', m.group ?? null, m.askedBy ?? null, m.question ?? null,
+      m.member ?? null, m.role ?? null, m.task ?? null, m.assignedBy ?? null);
     return this.getMessage(m.id)!;
   }
 
@@ -381,6 +405,10 @@ export class Store {
 
   setTools(messageId: string, tools: ToolRun[]): void {
     this.db.prepare('UPDATE messages SET tools = ? WHERE id = ?').run(JSON.stringify(tools), messageId);
+  }
+
+  setChanged(messageId: string, changed: string[]): void {
+    this.db.prepare('UPDATE messages SET changed = ? WHERE id = ?').run(JSON.stringify(changed), messageId);
   }
 
   setMessageModel(messageId: string, model: string): void {
@@ -424,13 +452,14 @@ export class Store {
     return {
       id: r.id, conversationId: r.conversation_id, messageId: r.message_id, provider: r.provider as ProviderId,
       kind: r.kind, title: r.title, detail: r.detail, state: r.state, createdAt: Number(r.created_at), nativeId: r.native_id,
+      member: r.member ?? null,
     };
   }
 
   insertApproval(a: StoredApproval): void {
-    this.db.prepare(`INSERT INTO approvals (id, conversation_id, message_id, provider, kind, title, detail, state, created_at, native_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, a.conversationId, a.messageId, a.provider, a.kind, a.title,
-      a.detail, a.state, a.createdAt, a.nativeId);
+    this.db.prepare(`INSERT INTO approvals (id, conversation_id, message_id, provider, kind, title, detail, state, created_at, native_id, member)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, a.conversationId, a.messageId, a.provider, a.kind, a.title,
+      a.detail, a.state, a.createdAt, a.nativeId, a.member ?? null);
   }
 
   getApproval(id: string): StoredApproval | null {
@@ -679,5 +708,52 @@ export class Store {
   unfinishedMessages(): StoredMessage[] {
     return (this.db.prepare("SELECT * FROM messages WHERE status IN ('running', 'queued') ORDER BY n").all() as Row[])
       .map((r) => this.toMessage(r));
+  }
+
+  // ---- team mode: roles and saved teams -----------------------------------------------------
+  // Built-in roles live in the code (team.ts); a row with builtin = 1 only keeps a brief the person changed.
+  roleRows(): { id: string; title: string; brief: string; writes: boolean; builtin: boolean; createdAt: number }[] {
+    return (this.db.prepare('SELECT * FROM roles ORDER BY created_at, rowid').all() as Row[]).map((r) => ({
+      id: r.id, title: r.title, brief: r.brief, writes: !!r.writes, builtin: !!r.builtin, createdAt: Number(r.created_at),
+    }));
+  }
+
+  putRole(r: Role, createdAt: number): void {
+    this.db.prepare(`INSERT INTO roles (id, title, brief, writes, builtin, created_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title = excluded.title, brief = excluded.brief, writes = excluded.writes`)
+      .run(r.id, r.title, r.brief, r.writes ? 1 : 0, r.builtin ? 1 : 0, createdAt);
+  }
+
+  deleteRole(id: string): void {
+    this.db.prepare('DELETE FROM roles WHERE id = ?').run(id);
+  }
+
+  listTeams(): Team[] {
+    return (this.db.prepare('SELECT * FROM teams ORDER BY created_at, rowid').all() as Row[])
+      .map((r) => ({ id: r.id, name: r.name, members: JSON.parse(r.members) as Member[] }));
+  }
+
+  getTeam(id: string): Team | null {
+    const r = this.db.prepare('SELECT * FROM teams WHERE id = ?').get(id) as Row | undefined;
+    return r ? { id: r.id, name: r.name, members: JSON.parse(r.members) as Member[] } : null;
+  }
+
+  putTeam(t: Team, now: number): void {
+    this.db.prepare(`INSERT INTO teams (id, name, members, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, members = excluded.members, updated_at = excluded.updated_at`)
+      .run(t.id, t.name, JSON.stringify(t.members), now, now);
+  }
+
+  deleteTeam(id: string): void {
+    this.db.prepare('DELETE FROM teams WHERE id = ?').run(id);
+  }
+
+  // Open (not archived) conversations whose members use a role.
+  conversationsUsingRole(role: string): number {
+    let n = 0;
+    for (const r of this.db.prepare("SELECT members FROM conversations WHERE archived = 0 AND members != '[]'").all() as Row[]) {
+      if ((JSON.parse(r.members) as Member[]).some((m) => m.role === role)) n++;
+    }
+    return n;
   }
 }

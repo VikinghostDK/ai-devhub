@@ -123,10 +123,9 @@ export default function filesView(ctx) {
     dialog(labelOf(r), [items.map((c, i) => button(String(i), c.title || 'New conversation', 'chat')), isOwn(r) ? null : [h('hr'), button('new', 'New conversation', 'add')]], async (id) => {
       promptBox.close();
       if (id === 'new') {
-        const parts = ctx.current() ? ctx.current().participants : ctx.models.defaults();
-        const mode = ctx.current()?.mode || ctx.models.localMode();
-        if (mode === 'compare' && parts.length < 2) { toast('Add another AI to use Compare.'); return; }
-        if (await client.createConversation({ mode, participants: parts, project: r.name })) ctx.goChat();
+        const setup = ctx.models.creation();
+        if (setup.mode === 'compare' && setup.participants.length < 2) { toast('Add another AI to use Compare.'); return; }
+        if (await client.createConversation({ ...setup, project: r.name })) ctx.goChat();
       } else { ctx.goChat(); await client.openConversation(items[+id].id); }
     });
   });

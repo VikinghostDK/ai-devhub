@@ -167,3 +167,99 @@ test('an answer the AI stopped waiting for is kept for a follow-up message; one 
     assert.equal(await c.undelivered(), null, 'given once');
   } finally { m.p.kill(); c.close(); }
 });
+
+// ---- team mode: assign ------------------------------------------------------------------------------------
+const OTHERS = [
+  { id: 'm2', name: 'Coder', role: 'coder', title: 'Coder', brief: 'Writes and changes the code.', writes: true, ai: 'ChatGPT (gpt-6-luna)' },
+  { id: 'm3', name: 'Reviewer', role: 'reviewer', title: 'Reviewer', brief: 'Reads changes and says what is wrong.', writes: false, ai: 'Gemini (gemini-4-hydrogen)' },
+  { id: 'm4', name: 'Coder 2', role: 'coder', title: 'Coder', brief: 'Writes and changes the code.', writes: true, ai: 'Claude (sonnet)' },
+];
+const teamReq = (lead: boolean) => ({ self: { id: lead ? 'm1' : 'm2', role: lead ? 'lead' : 'coder', provider: 'claude', model: 'opus', effort: null, name: lead ? 'Lead' : 'Coder' }, brief: lead ? 'Plans and hands out work.' : 'Writes and changes the code.', lead, others: lead ? OTHERS : [] });
+
+function teamSetup(lead: boolean, sliceS = 0) {
+  const s = setup([], sliceS);
+  (s.req as any).team = teamReq(lead);
+  return s;
+}
+
+test('team: a member\'s own turn has no assign tool; its brief goes into its standing instructions', async () => {
+  const s = teamSetup(false);
+  const c = await openColleagues(s.deps, s.req, s.core);
+  assert.equal(c.server, null);
+  const { standingInstructions } = await import('../../src/adapters/common.ts');
+  assert.equal(standingInstructions({ ...(s.req as any), instructions: 'Room rules.' }), 'Room rules.\n\nYou are Coder in a team. Your role: Writes and changes the code.');
+  assert.equal(standingInstructions({ ...(s.req as any), instructions: 'Room rules.', team: null }), 'Room rules.');
+});
+
+test('team: the lead\'s assign: who is on the team, a waited result, "Assigned Coder: ...", roles and names resolve', async () => {
+  const s = teamSetup(true);
+  const c = await openColleagues(s.deps, s.req, s.core);
+  const m = mcp(c.server!);
+  try {
+    await m.ask('initialize', {});
+    const tools = (await m.ask('tools/list')).result.tools;
+    assert.deepEqual(tools.map((t: any) => t.name), ['assign'], 'no ask_colleague without colleagues');
+    const d = tools[0].description;
+    for (const want of [/Coder \(id "m2", role Coder, ChatGPT \(gpt-6-luna\); writes: changes files and runs commands\): Writes and changes the code\./, /Reviewer \(id "m3", role Reviewer, Gemini \(gemini-4-hydrogen\); only reads\)/,
+      /really do the work, in the same folder/, /assign it with wait: true \(the default\), one writing member per call, never two writing members in the same batch/, /with wait: false is refused/, /Reading members may be assigned with wait: false, up to three at once/, /write the task in full/, /not your own thinking/, /wait: false/, /16 assignments per message, 30 minutes per assignment, 2 hours/]) assert.match(d, want);
+    const pending = m.ask('tools/call', { name: 'assign', arguments: { member: 'Reviewer', task: 'Check the login form.' } });
+    for (let i = 0; i < 200 && !s.events.find(e => e.type === 'assign'); i++) await new Promise(r => setTimeout(r, 20));
+    const ev = s.events.find(e => e.type === 'assign') as any;
+    assert.deepEqual({ to: ev.to, task: ev.task, wait: ev.wait }, { to: 'm3', task: 'Check the login form.', wait: true });
+    assert.deepEqual(s.events.find(e => e.type === 'tool'), { type: 'tool', id: ev.id, kind: 'other', title: 'Assigned Reviewer: Check the login form.', status: 'running' });
+    s.core.answer(ev.id, 'Two problems.\n\nFiles changed: none');
+    assert.equal((await pending).result.content[0].text, 'Reviewer finished the task.\n\nTwo problems.\n\nFiles changed: none');
+    // a role held by two members goes to the engine as the role; one held by one, as that member
+    const p2 = m.ask('tools/call', { name: 'assign', arguments: { member: 'coder', task: 'Fix it.' } });
+    for (let i = 0; i < 200 && s.events.filter(e => e.type === 'assign').length < 2; i++) await new Promise(r => setTimeout(r, 20));
+    const ev2 = s.events.filter(e => e.type === 'assign')[1] as any;
+    assert.equal(ev2.to, 'coder');
+    s.core.answer(ev2.id, 'The member is signed out', true);
+    assert.equal((await p2).result.content[0].text, 'Coder could not do the task: The member is signed out. Decide how to go on without it.');
+    assert.match((await m.ask('tools/call', { name: 'assign', arguments: { member: 'Designer', task: 'x' } })).result.content[0].text, /no member called "Designer"/);
+  } finally { m.p.kill(); c.close(); }
+});
+
+test('team: wait false returns a ticket at once; the result comes back by itself, or by calling again with the ticket', async () => {
+  const s = teamSetup(true);
+  const c = await openColleagues(s.deps, s.req, s.core);
+  const m = mcp(c.server!);
+  try {
+    await m.ask('initialize', {});
+    const r1 = (await m.ask('tools/call', { name: 'assign', arguments: { member: 'm2', task: 'Build the page.', wait: false } })).result.content[0].text;
+    assert.match(r1, /^Coder is working on it \(ticket "assign-[^"]+"\)\. Its result comes back to you by itself/);
+    const r2 = (await m.ask('tools/call', { name: 'assign', arguments: { member: 'm3', task: 'Review the plan.', wait: false } })).result.content[0].text;
+    const [t1, t2] = [r1, r2].map(x => x.match(/ticket "([^"]+)"/)![1]);
+    assert.deepEqual(s.events.filter(e => e.type === 'assign').map((e: any) => e.wait), [false, false], 'both run at once');
+    // one is collected by calling again with its ticket; the other comes back by itself at the end
+    const collect = m.ask('tools/call', { name: 'assign', arguments: { ticket: t2 } });
+    s.core.answer(t2, 'Plan is fine.');
+    assert.equal((await collect).result.content[0].text, 'Reviewer finished the task.\n\nPlan is fine.');
+    const later = c.undelivered();
+    s.core.answer(t1, 'Page built.\n\nFiles changed: index.html');
+    assert.equal(await later, 'Coder finished the task.\n\nPage built.\n\nFiles changed: index.html');
+    assert.equal(await c.undelivered(), null);
+  } finally { m.p.kill(); c.close(); }
+});
+
+test('team: with slices, assign hands back a ticket and goes on waiting on the next call', async () => {
+  const s = teamSetup(true, 1);
+  const c = await openColleagues(s.deps, s.req, s.core, 1);
+  const m = mcp(c.server!);
+  try {
+    await m.ask('initialize', {});
+    const first = (await m.ask('tools/call', { name: 'assign', arguments: { member: 'm2', task: 'Long job.' } })).result.content[0].text;
+    assert.match(first, /^Coder is still working \(1 min so far; an assignment can take up to 30 minutes\)\. Call assign again now with ticket "/);
+    const ticket = first.match(/ticket "([^"]+)"/)![1];
+    const again = m.ask('tools/call', { name: 'assign', arguments: { ticket } });
+    await new Promise(r => setTimeout(r, 200));
+    s.core.answer(ticket, 'Done.');
+    assert.equal((await again).result.content[0].text, 'Coder finished the task.\n\nDone.');
+    assert.equal(s.events.filter(e => e.type === 'assign').length, 1, 'assigned once');
+  } finally { m.p.kill(); c.close(); }
+});
+
+test('team: the lead\'s assign call needs no approval (the member\'s own work asks as usual)', async () => {
+  const { ASSIGN_TOOL } = await import('../../src/adapters/claude.ts');
+  assert.equal(claudePolicy({ toolName: ASSIGN_TOOL, input: { member: 'm2', task: 'x' }, toolUseId: null }, os.tmpdir(), true), 'allow');
+});

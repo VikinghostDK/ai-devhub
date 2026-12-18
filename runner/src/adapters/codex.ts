@@ -10,7 +10,7 @@ import { openTurnMcp } from '../mcp-turn.ts';
 import {
   OutputBuffer, capOutput, changedImages, exitFallback, insideDir, listImages, localId, pct, resumeAt,
   scratchDir, stateFolder, STOP_GRACE_MS, turnCore, windowLabel, withTimeout, type AdapterDeps, turnSsh, withSsh, bookOf, pickModel,
-  turnDir, withSkills, freePath, projectDocs, accountBox, ptyCommand, type AccountAccess, stateBinds, openColleagues, withColleagues, type Colleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, projectShield, withShield,
+  turnDir, withSkills, freePath, projectDocs, accountBox, ptyCommand, type AccountAccess, stateBinds, openColleagues, withColleagues, standingInstructions, type Colleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, projectShield, withShield,
   fullDetail,
 } from './common.ts';
 import { imageCollector } from './output.ts';
@@ -351,7 +351,7 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
           const meta = isObj(params._meta) ? params._meta as any : {};
           const fields = isObj(params.requestedSchema) && isObj((params.requestedSchema as any).properties) ? Object.keys((params.requestedSchema as any).properties) : [];
           // Our own colleague tool: asking changes nothing, so no question to the owner.
-          if (meta.codex_approval_kind === 'mcp_tool_call' && params.serverName === COLLEAGUE_SERVER && meta.tool_name === COLLEAGUE_TOOL_NAME) { r.respond(id, { action: 'accept', content: {}, _meta: null }); return; }
+          if (meta.codex_approval_kind === 'mcp_tool_call' && params.serverName === COLLEAGUE_SERVER && (meta.tool_name === COLLEAGUE_TOOL_NAME || meta.tool_name === 'assign')) { r.respond(id, { action: 'accept', content: {}, _meta: null }); return; }
           if (meta.codex_approval_kind !== 'mcp_tool_call' || typeof meta.tool_name !== 'string' || (params.mode !== undefined && params.mode !== null && params.mode !== 'form') || fields.length) {
             r.respond(id, { action: 'decline', content: null, _meta: null });
             return;
@@ -419,7 +419,7 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
           }
         } else {
           const docs = projectDocs(req.cwd, ['AGENTS.override.md']) || projectDocs(req.cwd, ['AGENTS.md']);
-          const s = await rpc.request('thread/start', { ...common, developerInstructions: [req.instructions, docs].filter(Boolean).join('\n\n') || null }, 60000);
+          const s = await rpc.request('thread/start', { ...common, developerInstructions: [standingInstructions(req), docs].filter(Boolean).join('\n\n') || null }, 60000);
           threadId = String(s?.thread?.id ?? '');
           answered = s?.model;
           if (!threadId) throw new Error('no thread id');

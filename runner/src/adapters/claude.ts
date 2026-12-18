@@ -14,7 +14,7 @@ import { openTurnMcp } from '../mcp-turn.ts';
 import { lineReader, parseJson, isObj } from './rpc.ts';
 import {
   capOutput, changedImages, exitFallback, insideDir, listImages, pct, stateFolder, scratchDir,
-  STOP_GRACE_MS, turnCore, turnDir, withTimeout, type AdapterDeps, fullDetail, TOO_LARGE, freePath, freePattern, projectDocs, accountBox, ptyCommand, type AccountAccess, openColleagues, withColleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, ruleFiles, stateBinds, projectShield, withShield, turnSsh, withSsh, bookOf, pickModel,
+  STOP_GRACE_MS, turnCore, turnDir, withTimeout, type AdapterDeps, fullDetail, TOO_LARGE, freePath, freePattern, projectDocs, accountBox, ptyCommand, type AccountAccess, openColleagues, withColleagues, standingInstructions, type Colleagues, COLLEAGUE_SERVER, COLLEAGUE_TOOL_NAME, ruleFiles, stateBinds, projectShield, withShield, turnSsh, withSsh, bookOf, pickModel,
   withSkills,
 } from './common.ts';
 import { skillCall, slashText, plainText, skillsMount } from './skills.ts';
@@ -23,6 +23,7 @@ import { imageCollector, openImageChecked } from './output.ts';
 export const GATE_SERVER = 'aiws_gate';
 export const GATE_TOOL = `mcp__${GATE_SERVER}__approve`;
 export const COLLEAGUE_TOOL = 'mcp__aiws_colleague__ask_colleague';
+export const ASSIGN_TOOL = 'mcp__aiws_colleague__assign';
 const GATE_SCRIPT = fileURLToPath(new URL('../gate-mcp.ts', import.meta.url));
 const IN_BOX = { gateScript: '/run/aiws/gate-mcp.ts', gateSocket: '/run/aiws/gate.sock' };
 export const MCP_CONFIG_IN_BOX = '/run/aiws/mcp-config.json';
@@ -107,7 +108,8 @@ function locationsOf(input: any): string[] | 'bad' {
 // The standing rule, the same for all three: reading and editing inside the folder is free,
 // a read-only turn cannot edit, everything else asks the person.
 export function claudePolicy(ask: GateAsk, cwd: string, writable: boolean): 'allow' | 'deny' | 'ask' {
-  if (ask.toolName === COLLEAGUE_TOOL) return 'allow'; // asking a colleague changes nothing (lead mode)
+  // Asking a colleague changes nothing; assigning work is not itself a change (the member's own work asks as usual).
+  if (ask.toolName === COLLEAGUE_TOOL || ask.toolName === ASSIGN_TOOL) return 'allow';
   const locs = locationsOf(ask.input);
   const input: any = isObj(ask.input) ? ask.input : {};
   if (EDIT_TOOLS.has(ask.toolName) && !writable) return 'deny';
@@ -278,6 +280,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
     if (process.platform === 'win32') sock = `\\\\.\\pipe\\aiws-gate-${randomBytes(8).toString('hex')}`;
     else sock = path.join(dir, 'gate.sock');
 
+    let colleagues: Colleagues | null = null;
     const finish = (e: TurnEnd) => {
       if (core.ended) return;
       try { const take = imageCollector(req.cwd, path.join(turnDir(deps, req.turnId), 'images')); for (const p of changedImages(imagesBefore, listImages(req.cwd))) { const got = take(p); if (got) core.emit({ type: 'image', path: got }); } } catch { /* bonus */ }
@@ -332,7 +335,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
               core.emit({ type: 'text', delta: b.text });
             } else if (b.type === 'tool_use' && typeof b.id === 'string') {
               const name = String(b.name ?? 'tool');
-              if (name === GATE_TOOL || name === COLLEAGUE_TOOL) continue; // the runner shows the question itself ("Asked Gemini: ...")
+              if (name === GATE_TOOL || name === COLLEAGUE_TOOL || name === ASSIGN_TOOL) continue; // the runner shows the question itself ("Asked Gemini: ...")
               const t = { kind: claudeKind(name), title: claudeTitle(name, b.input) };
               tools.set(b.id, t);
               core.emit({ type: 'tool', id: b.id, kind: t.kind, title: t.title, status: 'running' });
@@ -365,7 +368,17 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
           const input = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
           const size = isObj(m.modelUsage) ? Object.values(m.modelUsage).map((x: any) => Number(x?.contextWindow) || 0).find(Boolean) ?? null : null;
           if (input || u.output_tokens) core.emit({ type: 'usage', inputTokens: input, outputTokens: Number(u.output_tokens) || 0, contextUsed: ctxUsed, contextSize: size });
-          finish(core.stopped ? { status: 'stopped' } : claudeEnd(m, assistantError, rejected));
+          const end: TurnEnd = core.stopped ? { status: 'stopped' } : claudeEnd(m, assistantError, rejected);
+          // Results the lead did not wait for (assign with wait: false, or a long wait it gave up on) come back as a
+          // follow-up message in the same session before the turn ends.
+          if (end.status === 'completed' && colleagues) {
+            colleagues.undelivered().then(text => {
+              if (!text || core.stopped || core.ended || !child?.stdin || child.stdin.destroyed) { finish(core.stopped ? { status: 'stopped' } : end); return; }
+              try { child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: `Results have arrived.\n\n${text}` }, parent_tool_use_id: null }) + '\n'); } catch { finish(end); }
+            });
+            return;
+          }
+          finish(end);
           return;
         }
         default: return; // system/init, status, api_retry, control responses, anything new
@@ -404,7 +417,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
         turnMcp = await openTurnMcp(req.mcp, { stateDir: deps.stateDir, home: deps.home, launcher: deps.launcher, boxed: deps.boxed, turnDir: turnDir(deps, req.turnId), cwd: req.cwd, writable: req.writable, shield });
       }
       catch (e) { gate?.close(); core.end({ status: 'failed', message: `Claude: the turn could not be prepared: ${(e as Error).message}` }); return; }
-      try { turnMcp = withColleagues(turnMcp, await openColleagues(deps, req, core)); }
+      try { colleagues = await openColleagues(deps, req, core); turnMcp = withColleagues(turnMcp, colleagues); }
       catch (e) { turnMcp.close(); gate?.close(); core.end({ status: 'failed', message: `Claude: the turn could not be prepared: ${(e as Error).message}` }); return; }
       core.done.then(() => turnMcp.close());
       const skills = skillsMount(deps, req, 'claude');
@@ -426,7 +439,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
         // That source setting also stops Claude reading the project's CLAUDE.md, so the runner hands it over below.
         '--settings', '{"disableAllHooks":true}', '--setting-sources', 'user',
         ...skills.args,
-        ...appendPrompt(req.instructions, projectInstructions(req.cwd)),
+        ...appendPrompt(standingInstructions(req), projectInstructions(req.cwd)),
         ...(req.nativeSessionId ? ['--resume', req.nativeSessionId] : [])];
       const binds: Bind[] = deps.boxed ? [{ src: GATE_SCRIPT, dest: IN_BOX.gateScript, mode: 'ro' }, { src: sock, dest: IN_BOX.gateSocket, mode: 'rw' }, { src: mcpFile, dest: MCP_CONFIG_IN_BOX, mode: 'ro' }] : [];
       try { child = deps.launcher(argv(...args), withShield(withMcp(withSsh(withSkills(box(req.cwd, req.writable, binds, { MCP_TOOL_TIMEOUT: String(24 * 3600 * 1000) }, deps.boxed ? dir : null), skills), ssh), turnMcp), shield)); }
