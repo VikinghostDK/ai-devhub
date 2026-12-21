@@ -117,6 +117,21 @@ export default function thread(ctx) {
       h('pre', { class: 'remoteOutput', tabindex: '0', 'aria-label': 'Output for ' + title, text: t.output }));
   }
 
+  // Only authenticated file URLs for raster files, never a URL from a message.
+  function picture(f, draft = false) {
+    const url = client.fileUrl(f.id);
+    const img = h('img', { alt: '', decoding: 'async', loading: draft ? 'eager' : 'lazy',
+      width: f.width, height: f.height, onerror() {
+        button.replaceWith(h('a', { class: 'missingPicture', href: url, download: f.name,
+          title: 'Preview unavailable. Download ' + f.name }, icon('download', 16), f.name));
+      } });
+    const button = h('button', { type: 'button', class: 'chatPicture', 'aria-label': 'View ' + f.name,
+      'aria-haspopup': 'dialog', title: f.name, 'data-image': url, 'data-name': f.name }, img,
+      !draft && h('span', {}, icon('zoom', 16)));
+    img.src = url;
+    return button;
+  }
+
   function fileView(f, conv) {
     const url = client.fileUrl(f.id);
     if (isInlineImage(f)) {
@@ -135,7 +150,8 @@ export default function thread(ctx) {
     const sk = called && ctx.skillsState().skills.find((s) => s.name.toLowerCase() === called[1].toLowerCase());
     if (sk) parts.push(h('div', { class: 'skillUsed' }, icon('skill', 16), 'Called /' + sk.name));
     m.text.split('\n').forEach((line, i) => { if (i) parts.push(h('br')); parts.push(line); });
-    if (m.files.length) parts.push(' ' + m.files.map((f) => f.name).join(', '));
+    const files = m.files.filter(f => !isInlineImage(f));
+    if (files.length) parts.push(' ' + files.map(f => f.name).join(', '));
     return parts;
   }
 
@@ -185,10 +201,17 @@ export default function thread(ctx) {
         h('details', { 'data-run': 'assignment', open: m.status === 'running' }, label, copy),
         approvals.filter(a => a.state === 'pending').map(a => commandCard(a, conv, speaker)));
     }
-    return h('article', { class: 'speaker s' + i, 'data-id': m.id, 'data-part': m.part }, by, copy);
+    const attrs = { class: 'speaker s' + i, 'data-id': m.id, 'data-part': m.part };
+    if (i === 3) {
+      const photos = m.files.filter(isInlineImage);
+      return h('article', attrs,
+        photos.length > 0 && h('div', { class: 'sentPictures' }, photos.map(f => picture(f))),
+        h('div', { class: 'userBubble' }, by, copy));
+    }
+    return h('article', attrs, by, copy);
   }
 
-  const keyOf = (m, approvals, servers) => [m.part, m.group, m.author, m.status, m.text.length, m.thinking.length, m.model, m.note, m.files.length,
+  const keyOf = (m, approvals, servers) => [m.part, m.group, m.author, m.status, m.text.length, m.thinking.length, m.model, m.note, JSON.stringify(m.files),
     m.member, m.role, m.task, m.assignedBy, m.changed?.length, m.tools.map((t) => t.id + t.status + (t.output || '').length).join(','), approvals.map((a) => a.id + a.state + a.member).join(','), servers].join('|');
 
   // ---- The whole thread --------------------------------------------------------------------------
@@ -441,12 +464,19 @@ export default function thread(ctx) {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.vote) { b.disabled = true; client.respond(b.dataset.id, b.dataset.vote === 'allow').then(() => ctx.focusComposer()); }
-    if (b.matches('.art')) {
-      const box = $('#lightbox');
-      box.querySelector('div').replaceChildren(h('img', { src: b.dataset.image, alt: b.dataset.name }));
-      box.showModal();
-    }
+    if (b.dataset.image) viewImage(b);
   });
+  const box = $('#lightbox');
+  function viewImage(button) {
+    const { image, name } = button.dataset;
+    box.setAttribute('aria-label', name);
+    box.querySelector('div').replaceChildren(
+      h('img', { src: image, alt: name }),
+      h('a', { href: image, download: name, 'aria-label': 'Download ' + name }, icon('download', 16), name));
+    box.showModal();
+  }
+  box.addEventListener('close', () => box.querySelector('div').replaceChildren());
+  box.addEventListener('click', e => { if (e.target === box) box.close(); });
 
   // Pinned to the bottom: while the reader has not scrolled up themselves, the thread stays at the
   // bottom whatever changes size above or below (images, code, fonts, the composer growing, streaming).
@@ -501,5 +531,5 @@ export default function thread(ctx) {
     $('#thread .request')?.scrollIntoView({ block: 'center' });
   }
 
-  return { draw, reviewPending, atBottom };
+  return { draw, reviewPending, atBottom, picture, viewImage };
 }

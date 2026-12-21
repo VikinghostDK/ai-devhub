@@ -3,6 +3,14 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.2.0
+
+- Preview pasted or selected images before sending. Remove individual images or open a larger preview.
+- Sent images appear above the message bubble and stay available when you reopen a conversation.
+- Updated the icons for ChatGPT, Claude and Gemini to make each provider easier to spot.
+- The Debian installer now includes Python with Pillow and NumPy, ImageMagick, English and Danish OCR,
+  PDF and Office document tools, and file search utilities. Run the installer again to add them to an existing setup.
+
 ## 1.1.0
 
 - Added Team mode. Choose up to eight named members, assign roles and models, and save teams per tab.

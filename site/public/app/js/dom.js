@@ -103,7 +103,7 @@ export function folderMark(size = 24) {
     svg('path', { stroke: 'var(--bg)', 'stroke-width': '1.5', d: 'M11 24l8-14m-4 14 8-14m-4 14 8-14' }));
 }
 
-/** The striped speaker signature: 0 Claude, 1 ChatGPT, 2 Gemini. */
+/** Provider marks shared by the model picker, connections and team views. */
 export const mark = (i) => h('i', { 'aria-hidden': 'true', class: 'signature sig' + i });
 
 // Two halves, separated by the same horizontal cut as Slip's wordmark.

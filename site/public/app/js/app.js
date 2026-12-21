@@ -196,7 +196,8 @@ function drawUsage(s) {
     const used = limits.length ? Math.max(...limits.map((l) => Number(l.usedPercent))) : null;
     const left = used === null ? null : Math.max(0, Math.min(100, Math.round(100 - used)));
     const known = p.signedIn && left !== null;
-    const row = h('div', { class: 'plan' }, NAMES[PROVIDERS.indexOf(id)],
+    const index = PROVIDERS.indexOf(id);
+    const row = h('div', { class: 'plan' }, h('span', { class: 'providerName' }, dom.mark(index), NAMES[index]),
       known && h('progress', { max: 100, value: left, 'aria-hidden': 'true' }),
       p.signedIn ? h('span', { text: known ? left + '%' : 'No data' }) :
         h('button', { class: 'connectOne', 'aria-haspopup': 'dialog', 'aria-label': 'Sign in to ' + NAMES[PROVIDERS.indexOf(id)],
@@ -344,20 +345,31 @@ function drawComposer(s) {
   $('#stop').setAttribute('aria-label', $('#stop').title);
   $('#new').disabled = saving;
   $('#stop').disabled = !(conv && conv.busy);
-  $('#send').disabled = saving || !!(conv && conv.busy) || !!s.busy.send;
+  $('#send').disabled = saving || !!(conv && conv.busy) || !!s.busy.send || s.uploads.some(u => u.status === 'uploading');
   $('#image').setAttribute('aria-pressed', String(imageOn));
   const chips = [];
   if (imageOn) chips.push('Make an image ');
+  for (const f of s.attachments) {
+    if (ctx.isInlineImage(f)) {
+      chips.push(h('div', { class: 'draftPicture' }, ctx.thread.picture(f, true),
+        h('button', { type: 'button', class: 'removePicture', 'data-file': f.id, title: 'Remove ' + f.name,
+          'aria-label': 'Remove ' + f.name }, icon('close', 15))));
+    } else chips.push(h('button', { class: 'chip', 'data-file': f.id, 'aria-label': 'Remove ' + f.name },
+      icon('clip', 15), h('span', { text: f.name }), icon('close', 14)));
+  }
   for (const u of s.uploads) {
     if (u.status === 'done') continue;
+    if (u.preview) {
+      chips.push(h('div', { class: 'draftPicture pending' },
+        h('img', { src: u.preview, alt: u.name }), h('small', { text: 'Uploading…' })));
+      continue;
+    }
     const sending = u.status === 'uploading';
     const detail = sending ? 'Uploading…' : u.error || 'Upload failed';
     chips.push(h(sending ? 'span' : 'button', { class: 'chip ' + (sending ? 'sending' : 'failed'),
       'data-upload': sending ? null : u.name, 'aria-label': sending ? null : 'Dismiss ' + u.name + ' · ' + detail },
     icon(sending ? 'upload' : 'alert', 16), h('span', {}, u.name, h('small', { text: detail })), !sending && icon('close', 14)));
   }
-  for (const f of s.attachments) chips.push(h('button', { class: 'chip', 'data-file': f.id, 'aria-label': 'Remove ' + f.name },
-    icon('clip', 15), h('span', { text: f.name }), icon('close', 14)));
   const focusedChip = $('#extras').contains(document.activeElement);
   fill($('#extras'), chips);
   if (focusedChip) ($('#extras button') || input).focus();
@@ -366,6 +378,7 @@ function drawComposer(s) {
 $('#extras').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.dataset.image) ctx.thread.viewImage(b);
   if (b.dataset.file) client.removeAttachment(b.dataset.file);
   if (b.dataset.upload) { client.state.uploads = client.state.uploads.filter((u) => u.name !== b.dataset.upload || u.status === 'uploading'); schedule(); }
 });
@@ -375,9 +388,23 @@ $('#file').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
-  if (!(await ensureConversation())) return;
-  await client.upload(files);
+  await attachFiles(files);
 });
+let creatingForUpload = null;
+async function attachFiles(files) {
+  if (!ctx.current()) {
+    // Two quick pastes into an empty chat should create only one conversation.
+    const category = client.state.category;
+    if (creatingForUpload?.category !== category) {
+      creatingForUpload = { category, promise: ensureConversation() };
+    }
+    const pending = creatingForUpload;
+    const conv = await pending.promise;
+    if (creatingForUpload === pending) creatingForUpload = null;
+    if (!conv || category !== client.state.category || ctx.current()?.id !== conv.id) return;
+  }
+  await client.upload(files);
+}
 // Pasting pictures and files (Ctrl+V, Cmd+V) attaches them exactly as picking them does. Text stays
 // text: a clipboard that holds text as well (Word, a spreadsheet) pastes the text and attaches nothing.
 // In the chat it works from the composer or the conversation; in the files view, into the open folder.
@@ -406,8 +433,7 @@ document.addEventListener('paste', async (e) => {
   if (!files.length) return;
   e.preventDefault();
   if (inFolder) { ctx.files.upload(files); return; }
-  if (!(await ensureConversation())) return;
-  await client.upload(files);
+  await attachFiles(files);
 });
 
 input.addEventListener('input', () => {
@@ -438,7 +464,7 @@ function imageProvider(conv) {
 }
 
 async function sendText(text, { image = false } = {}) {
-  if (ctx.models.saving()) return false;
+  if (ctx.models.saving() || creatingForUpload || client.state.uploads.some(u => u.status === 'uploading')) return false;
   if (ctx.team.enabled() && ctx.team.members().some(m => !ctx.team.roleOf(m.role))) {
     ctx.team.open();
     return false;

@@ -65,7 +65,7 @@ export function createClient(env = {}) {
   // Quiet: nothing being uploaded or sent, and no typing for a while. Only then may the page leave.
   function quiet() {
     for (const f of busyChecks) if (f()) return false;
-    return !state.busy.send && now() - lastTyping > QUIET_AFTER_TYPING;
+    return !state.busy.send && !state.uploads.some(u => u.status === 'uploading') && now() - lastTyping > QUIET_AFTER_TYPING;
   }
   function here() {
     const q = new URLSearchParams();
@@ -778,15 +778,17 @@ export function createClient(env = {}) {
 
   // ---- Messages, stop, approvals, files ------------------------------------------------------
   async function send(text, { image = null } = {}) {
-    if (!state.current) return null;
+    if (!state.current || state.busy.send || state.uploads.some(u => u.status === 'uploading')) return null;
+    const current = state.current;
     const body = { text: String(text), files: state.attachments.map((f) => f.id) };
     if (image) body.image = image;
     setBusy('send', true);
     try {
       const r = await api('POST', cat('/conversations/' + enc(state.current.conversation.id) + '/messages'), body);
+      if (state.current !== current) return null;
       saveDraft('');
       lastTyping = 0;
-      state.attachments = [];
+      state.attachments = state.attachments.filter(f => !body.files.includes(f.id));
       state.uploads = state.uploads.filter((u) => u.status !== 'done');
       if (r && r.message) upsertMessage(r.message);
       changed();
@@ -808,26 +810,47 @@ export function createClient(env = {}) {
     } catch (e) { fail(e); }
   }
 
+  // The runner orders files by arrival. Keep consecutive pastes in order even on a slow connection.
+  const uploadsByChat = new WeakMap();
   /** Uploads files (File or Blob with a name) to the open conversation; they go with the next message. */
   async function upload(files) {
+    const chat = state.current;
+    if (!chat) return;
+    const batch = uploadBatch(files, uploadsByChat.get(chat));
+    uploadsByChat.set(chat, batch);
+    try { await batch; }
+    finally { if (uploadsByChat.get(chat) === batch) uploadsByChat.delete(chat); }
+  }
+
+  async function uploadBatch(files, previous) {
     if (!state.current) return;
     // Fixed when queued: every file of the batch goes to this category and conversation, whatever the
     // page shows by the time it is sent.
     const category = state.category;
     const convId = state.current.conversation.id;
     const here = () => state.category === category && state.current && state.current.conversation.id === convId;
-    for (const file of Array.from(files)) {
+    // Queue the entire selection before the first request. The browser can show pictures immediately.
+    const queue = Array.from(files, file => {
       const entry = { name: file.name || 'file', size: file.size, status: 'uploading', error: null };
-      state.uploads = [...state.uploads, entry];
-      if (file.size > MAX_UPLOAD) { entry.status = 'too_large'; entry.error = 'Files can be at most 50 MB.'; changed(); continue; }
-      changed();
+      if (file.size > MAX_UPLOAD) { entry.status = 'too_large'; entry.error = 'Files can be at most 50 MB.'; }
+      else if (file instanceof Blob && isInlineImage({ mime: file.type })) entry.preview = URL.createObjectURL(file);
+      return { file, entry };
+    });
+    state.uploads = [...state.uploads, ...queue.map(item => item.entry)];
+    changed();
+    if (previous) await previous;
+    for (const { file, entry } of queue) {
+      if (entry.status !== 'uploading') continue;
       try {
         const ref = await api('POST', `/api/${category}/conversations/${enc(convId)}/files`, undefined, {
           raw: file, headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': enc(entry.name) },
         });
         entry.status = 'done';
-        if (here()) state.attachments = [...state.attachments, ref];
+        if (here() && state.uploads.includes(entry)) state.attachments = [...state.attachments, ref];
       } catch (e) { entry.status = 'failed'; entry.error = e.message; }
+      finally {
+        if (entry.preview) { URL.revokeObjectURL(entry.preview); delete entry.preview; }
+      }
       state.uploads = [...state.uploads];
       changed();
     }

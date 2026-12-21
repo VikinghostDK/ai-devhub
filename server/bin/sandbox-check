@@ -5,7 +5,23 @@ set -eu
 bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
   --ro-bind /etc /etc --proc /proc --dev /dev --tmpfs /tmp --tmpfs /home --tmpfs /run \
   --unshare-all --share-net --die-with-parent --clearenv --setenv PATH /usr/bin \
-  /bin/sh -c 'test -r /proc/self/status && test -c /dev/null && [ "$(ls -A /home)" = "" ] && echo "sandbox ok: pid $$, uid $(id -u)"'
+  /bin/sh -eu <<'CHECK'
+test -r /proc/self/status
+test -c /dev/null
+test -z "$(ls -A /home)"
+echo "sandbox ok: pid $$, uid $(id -u)"
+cd /tmp
+python -c 'from PIL import Image; Image.new("RGB", (31, 17)).save("sample.png")'
+python3 - <<'PY'
+from PIL import Image
+import numpy, openpyxl, docx, pypdf, requests, bs4, yaml
+assert Image.open("sample.png").size == (31, 17)
+PY
+test "$(magick identify -format '%wx%h' sample.png)" = 31x17
+for lang in eng dan; do tesseract --list-langs | grep -qx "$lang"; done
+for cmd in pdftoppm pdftotext file rg unzip; do command -v "$cmd" >/dev/null; done
+echo "image, OCR and document tools ok"
+CHECK
 # The runner itself must not see other tabs or the site's state.
 for other in /home/ai-*; do
   [ "$other" = "$HOME" ] && continue

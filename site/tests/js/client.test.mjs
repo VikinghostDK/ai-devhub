@@ -246,6 +246,51 @@ test('uploads: raw body, URI-encoded name, CSRF; attached to the next message; 5
   assert.deepEqual(c.state.attachments, []);
 });
 
+test('pasted pictures preview while queued, block early sends and release their temporary URLs', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let id = 0;
+  const { c, srv } = await opened({
+    'POST /api/personal/conversations/c1/files': async (url, init) => {
+      await gate;
+      return [200, { id: String(++id), name: init.body.name, mime: init.body.type, size: init.body.size }];
+    },
+  });
+  const pic = new File(['image'], 'pasted.png', { type: 'image/png' });
+  const upload = c.upload([pic, pic, new File([''], 'drawing.svg', { type: 'image/svg+xml' })]);
+  const [one, two, svg] = c.state.uploads;
+  assert.match(one.preview, /^blob:/);
+  assert.match(two.preview, /^blob:/);
+  assert.ok(!svg.preview);
+  const url = one.preview;
+  assert.equal(await c.send('compare'), null);
+  assert.ok(!srv.calls.some(call => call.url.endsWith('/messages')));
+  release();
+  await upload;
+  assert.deepEqual(c.state.attachments.map(f => f.id), ['1', '2', '3']);
+  await assert.rejects(fetch(url));
+  assert.ok(!one.preview);
+});
+
+test('a second paste previews at once but cannot overtake the first upload', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { c, srv } = await opened({
+    'POST /api/personal/conversations/c1/files': async (url, { body }) => {
+      if (body.name === 'first.png') await gate;
+      return [200, { id: body.name, name: body.name, mime: body.type, size: body.size }];
+    },
+  });
+  const paste = name => c.upload([new File(['test'], name, { type: 'image/png' })]);
+  const first = paste('first.png'), second = paste('second.png');
+  await tick();
+  assert.ok(c.state.uploads[1].preview);
+  assert.equal(srv.calls.filter(x => x.url.endsWith('/files')).length, 1);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(c.state.attachments.map(f => f.name), ['first.png', 'second.png']);
+});
+
 test('switching category closes the stream and loads the other room', async () => {
   const { c, es } = await opened();
   await c.selectCategory('work');

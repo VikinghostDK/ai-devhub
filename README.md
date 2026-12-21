@@ -210,6 +210,20 @@ Each member uses the subscription for its AI, so one message can use several tur
 
 ## Files and projects
 
+Paste screenshots into the message box to compare them or ask a question. PNG, JPEG, GIF, WebP and AVIF
+attachments appear above your message after you send it. Open a preview to see or download the original.
+
+![Two screenshots in the message composer with separate remove buttons](docs/screenshots/image-preview.png)
+
+On Debian 13 the installer makes these tools available inside each AI's sandbox.
+
+| Task | Included tools |
+|---|---|
+| Inspect and compare images | Python 3 as `python` and `python3`, Pillow (`from PIL import Image`), NumPy, ImageMagick |
+| Read screenshots and scanned documents | Tesseract OCR with English and Danish (`-l eng+dan`), Poppler (`pdftoppm`, `pdftotext`), pypdf |
+| Work with Excel, Word and structured data | openpyxl, python-docx, PyYAML, Beautiful Soup and Requests |
+| Search and inspect files | ripgrep (`rg`), `file` and `unzip` |
+
 The **Files** view shows the projects and the conversations' folders. A project is a folder that several
 conversations can share. A conversation can also have its own folder, which holds the files it has been given.
 
@@ -285,6 +299,8 @@ Without the option, Blender and the Craft apps are listed as "Not installed on t
 - **Skills**: folders with a `SKILL.md` file, shared by all three AIs. Call one with `/skill-name` at the start
   of a message.
 - **Images**: ask ChatGPT or Gemini to make an image; it is saved in the conversation's folder.
+- **Image attachments** show a preview when pasted or picked. Select a thumbnail to enlarge it, or use its
+  remove button before sending. Sent images appear above your message.
 - **Models and limits**: each AI's models and usage limits as its vendor program reports them.
 - **Activity**: see what is running and where an AI is waiting for an approval.
 - **Sign-in**: one owner account, with an optional authenticator app and recovery codes, or single sign-on

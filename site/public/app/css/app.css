@@ -39,8 +39,10 @@ button{border-radius:calc(var(--radius)*.65);justify-content:center}
 .usage h2{margin-bottom:13px}
 .usage div{gap:15px;margin-top:8px;font-variant-numeric:tabular-nums}
 .usage .plan{display:grid;grid-template-columns:1fr 39% 36px;gap:7px}
-.plan span{grid-column:3;text-align:right}
-.plan span:only-child{grid-column:2/-1}
+.plan .providerName{display:flex;align-items:center;gap:6px}
+.plan .signature{width:15px;height:15px}
+.plan>span:last-child{grid-column:3;text-align:right}
+.plan>span:nth-child(2){grid-column:2/-1}
 .plan progress{appearance:none;border:0;width:100%;height:4px;background:var(--line);color:var(--muted)}
 .plan progress::-webkit-progress-bar{background:var(--line)}
 .plan progress::-webkit-progress-value{background:var(--muted)}
@@ -176,10 +178,34 @@ nav button{flex-direction:column;font-size:12px;gap:7px;color:var(--muted);heigh
 header{border-color:#272729}
 .speaker{padding-left:42px}
 .by{position:relative}
-.by:before{content:'';position:absolute;left:-42px;top:-2px;width:26px;height:26px;background:repeating-linear-gradient(130deg,currentColor 0 3px,transparent 3px 5px);border-radius:50%}
-.s2 .by:before{border-radius:0;clip-path:polygon(50% 0,100% 100%,0 100%);background:repeating-linear-gradient(0deg,#dadadc 0 3px,transparent 3px 5px)}
-.s1 .by:before{border-radius:5px;background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 5px)}
-.s3{width:fit-content;margin-left:auto;max-width:85%;padding:12px 18px;background:var(--hover);border-radius:15px 15px 3px 15px}
+.by:before{content:'';position:absolute;left:-42px;top:-2px;width:26px;height:26px}
+.s3{margin-left:auto;max-width:85%;padding-left:0}
+.userBubble{width:fit-content;max-width:100%;margin-left:auto;padding:12px 18px;background:var(--hover);border-radius:15px 15px 3px 15px}
+.userBubble:has(.copy:empty){padding:6px 12px}
+.userBubble:has(.copy:empty) .by{margin:0}
+.sentPictures{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;gap:8px;margin-bottom:7px}
+.chatPicture,.draftPicture{position:relative;display:block;border-radius:11px;background:var(--side);min-width:0}
+.chatPicture{overflow:hidden;cursor:zoom-in}
+.chatPicture img,.draftPicture>img{display:block;width:100%;height:100%;object-fit:contain}
+.chatPicture:after,.draftPicture.pending:after{content:'';position:absolute;inset:0;border:1px solid #ffffff26;border-radius:inherit;pointer-events:none}
+.chatPicture:is(:hover,:focus-visible):after{border-color:var(--accent)}
+.sentPictures .chatPicture{max-width:min(300px,calc(50% - 4px))}
+.sentPictures .chatPicture:only-child{max-width:min(420px,100%)}
+.sentPictures .chatPicture img{width:auto;max-width:100%;height:auto;max-height:min(280px,38dvh)}
+.sentPictures .chatPicture:only-child img{max-height:min(360px,45dvh)}
+.chatPicture span,.removePicture{position:absolute;display:grid;place-items:center;right:6px;top:6px;width:27px;height:27px;background:#101012e6;color:#fff;border-radius:50%;border:1px solid #ffffff42}
+.chatPicture span{opacity:0}
+.chatPicture:is(:hover,:focus-visible) span{opacity:1}
+.draftPicture{width:96px;height:72px;flex:none}
+.draftPicture .chatPicture,.draftPicture .missingPicture{width:100%;height:100%}
+.removePicture{top:-4px;right:-4px}
+.removePicture:hover:not(:disabled){background:var(--hover)}
+.draftPicture.pending{overflow:hidden}
+.draftPicture.pending small{position:absolute;inset:auto 0 0;background:#101012d9;color:#fff;text-align:center;padding:3px}
+.missingPicture{display:flex;align-items:center;justify-content:center;gap:5px;max-width:100%;padding:6px;font:var(--ui);color:var(--muted);overflow-wrap:anywhere;overflow:hidden}
+.draftPicture .missingPicture{font-size:11px}
+.missingPicture:hover,#lightbox a:hover{color:var(--accent)}
+#extras:has(.draftPicture){gap:10px}
 .s3 .by:before{display:none}
 .s3 .by{color:var(--muted)}
 .copy{color:#e4e3e3}
@@ -513,9 +539,11 @@ header{height:64px;padding:0 10px}
 #participants h2,#prompt:is(.mcpPage,.updates) h2{color:var(--ink);font-size:20px;letter-spacing:-.02em;font-weight:600;margin:0 28px 5px 0;overflow-wrap:anywhere}
 #hint{margin:0 0 17px}
 #participants h3,#prompt h3{font-size:13px;color:var(--muted);margin:22px 0 7px;font-weight:600}
-.signature{display:inline-block;width:19px;height:19px;border-radius:50%;background:repeating-linear-gradient(130deg,currentColor 0 2.5px,transparent 2.5px 4.5px);flex:none}
-.sig1{background:repeating-linear-gradient(90deg,currentColor 0 2.5px,transparent 2.5px 4.5px);border-radius:4px}
-.sig2{background:repeating-linear-gradient(0deg,currentColor 0 2.5px,transparent 2.5px 4.5px);clip-path:polygon(50% 0,100% 100%,0 100%);border-radius:0}
+.signature{display:inline-block;width:19px;height:19px;flex:none}
+.signature,.by:before{background:center/contain no-repeat}
+.sig0,.s0 .by:before{background-image:url(../icons/claude-color.svg)}
+.sig1,.s1 .by:before{background-image:url(../icons/openai.svg)}
+.sig2,.s2 .by:before{background-image:url(../icons/gemini-color.svg)}
 .agent{display:block;margin:0;border-top:1px solid var(--line);padding:10px 0 17px}
 .agent>label{font-weight:600;font-size:15px}
 .agent input{margin-left:auto}
@@ -734,7 +762,8 @@ button.skillInfo{margin-left:-7px;padding:8px 7px}
 .code>div>button{padding:7px}
 /* Generated images are <img> where the design drew an SVG. */
 .art>img{width:100%;height:auto;display:block}
-#lightbox div>img{display:block;width:auto;max-width:min(88vw,1100px);max-height:80vh}
+#lightbox div>img{display:block;margin:auto;width:auto;max-width:min(88vw,1440px);max-height:calc(88dvh - 54px)}
+#lightbox a{display:flex;gap:8px;align-items:center;padding:10px 14px;max-width:88vw;overflow-wrap:anywhere;color:var(--muted);font:var(--ui)}
 /* Workspace and connection states */
 .dock{flex:none;overflow-y:auto;scrollbar-width:none}
 #list button:focus-visible{outline-offset:-3px}
@@ -810,6 +839,7 @@ body:has(#sessionBar:not([hidden])){grid-template-rows:auto minmax(0,1fr)}
 }
 @media(max-height:520px){
  #extras:not(:empty){max-height:55px}
+ .draftPicture{height:42px;width:64px}
  #routes .targets{max-height:46px}
  #chat footer:not(:has(:is(#skillMenu,#teamMatches):not([hidden]))){max-height:54dvh;overflow:auto}
 }
@@ -924,8 +954,6 @@ nav .signal svg{width:15px;height:15px}
 .by small{min-width:0}
 .by time{white-space:nowrap}
 .messageRole{color:var(--accent);font-size:13px;font-weight:600}
-.speaker[data-part=merged] .by:before{color:var(--accent)}
-.speaker.s2[data-part=merged] .by:before{background:repeating-linear-gradient(0deg,var(--accent) 0 3px,transparent 3px 5px)}
 @media(max-width:600px){
  .replyChoices button[aria-expanded]{padding:9px 7px;gap:5px}
  .originals .replyChoices{gap:4px}
