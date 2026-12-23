@@ -147,6 +147,20 @@ an unprivileged account with no network, and switched in only when no turn is ru
 - **Route allow-list**: the site passes on only the runner routes it knows. Anything else is 404.
 - **Files**: only raster images, plain text and PDF are shown inline, and each of them with a restrictive content
   policy. Every other file is downloaded, with `nosniff` and a sandboxing policy.
+- **Page previews**: a web page from a project's or conversation's folder is shown at `/preview/<token>/`, on the workspace's
+  own address. Its HTML and scripts were written by an AI and are not trusted, so they are kept apart:
+  - every answer has a `sandbox` policy without `allow-same-origin`. The page has an origin of its own: no cookies, no
+    storage, no service worker, no pop-ups or downloads, no way to read or steer the workspace, and no camera, microphone or
+    location. Its requests carry no sign-in, so the API refuses them;
+  - it loads files from its own folder only. **Allow internet**, off by default, adds `https:` and `wss:` addresses, which
+    include devices with HTTPS on the network the browser is in;
+  - in its own window the page stands in a frame too, because a policy cannot stop a page from sending its own window to
+    another address;
+  - the address holds a random token, the only key to the preview. The site stores its SHA-256 and looks at no cookie there. It ends
+    two hours after its last use, twelve hours after it was made, and with the session, a password change or the tab. nginx keeps
+    these addresses out of its logs; a reverse proxy in front needs the same setting ([server/README.md](server/README.md#behind-a-reverse-proxy));
+  - the runner opens the files and checks where they really are: never outside the folder, never through a link that leads out of
+    it, never a hidden file or one whose name looks like a secret. There is no listing.
 - **Single sign-on** (optional): OpenID Connect, with the provider's own sign-in. The site checks the provider about open
   sessions at intervals and ends the sessions the provider refuses.
 
@@ -168,5 +182,8 @@ server that holds your accounts.
 - **Change reviews keep file contents.** To show and undo what an answer changed, the runner stores the text of changed
   files in the tab's database. Files whose names or contents look like secrets are left out, but a secret inside an
   ordinary source file is stored like the rest of it, for up to 90 days, and is in the backups made meanwhile.
+- **What a previewed page says.** It can look like anything, a sign-in form too. Give it no passwords. Without
+  **Allow internet** it can still make the browser contact a server through WebRTC, which browsers do not let a policy
+  forbid, and so pass on what is in its own folder. It cannot reach anything of the workspace that way.
 - **Backups.** The nightly backup is not encrypted and stays on the server unless you copy it elsewhere.
 - **Plain HTTP.** Sign-in cookies need HTTPS in the browser. Use HTTPS for any use beyond a first look.

@@ -181,7 +181,8 @@ systemctl enable -q php8.4-fpm; systemctl restart php8.4-fpm
 step "nginx"
 nginx_site() { # listen
   render "$SRC/server/nginx/aiws.conf.in" /etc/nginx/sites-available/aiws \
-    LISTEN="$1" ROOT="$OPT/site/public" FPM="$FPM_SOCK" RUNDIR=/run/aiws CONFIG=/etc/aiws/site.php LOGIN_RATE=30r/m
+    LISTEN="$1" ROOT="$OPT/site/public" FPM="$FPM_SOCK" RUNDIR=/run/aiws CONFIG=/etc/aiws/site.php LOGIN_RATE=30r/m \
+    ACCESS_LOG=/var/log/nginx/access.log
 }
 ln -sfn /etc/nginx/sites-available/aiws /etc/nginx/sites-enabled/aiws
 rm -f /etc/nginx/sites-enabled/default

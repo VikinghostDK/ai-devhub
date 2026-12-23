@@ -362,5 +362,11 @@ export type StreamEvent =
    POST   /fs/trash                    {paths};   GET /fs/trash {entries: TrashEntry[]};   POST /fs/restore {ids};   DELETE /fs/trash empties it
    GET    /fs/zip?path=                a folder as a zip
    GET    /fs/search?q=&path=          {entries: FsEntry[], truncated}; by name
+   POST   /fs/preview                  {path: <folder>} -> {path}; 404 when it is no folder a page preview may show. Asked by the site only
+   GET    /fs/preview?root=<folder>&path=<file in it>   the file, with Range, its type from a fixed list by extension; a folder gives its
+                                      index.html (302 to "<name>/" without the slash). 404 for everything else: links out of root, hidden
+                                      names, names that look like secrets. Reached only through the site's /preview/<token>/
+   The site's own, no runner routes: POST /api/<tab>/preview {path, internet} -> {url: "/preview/<token>/", expiresAt (ms)};
+   DELETE /api/<tab>/preview/<token> -> 204;   GET /preview/<token>/<path>
    Changes are refused with 409 busy while an AI is writing in that project or conversation.
 */

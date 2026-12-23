@@ -170,9 +170,11 @@ function aiws_login_finish(array $get): string
     // would have every write refused until they were reloaded.
     $keep = $previous && $previous['sub'] === $claims['sub'] ? (string) $previous['csrf'] : null;
     aiws_session_create($claims['sub'], is_string($name) ? mb_substr($name, 0, 80) : $claims['sub'], $access, $expiresIn, $keep);
-    // A renewal replaces the old session of this browser. Same account, so its open streams may stay.
-    if ($previous && $previous['sub'] === $claims['sub']) aiws_db()->prepare('DELETE FROM sessions WHERE id = ?')->execute([$previous['id']]);
-    elseif ($previous) aiws_session_end((string) $previous['id'], 'another account signed in');
+    // A renewal replaces the old session of this browser. Same account, so its open streams and previews may stay.
+    if ($previous && $previous['sub'] === $claims['sub']) {
+        aiws_db()->prepare('UPDATE previews SET session = ? WHERE session = ?')->execute([aiws_hash((string) $_COOKIE[AIWS_SESSION_COOKIE]), $previous['id']]);
+        aiws_db()->prepare('DELETE FROM sessions WHERE id = ?')->execute([$previous['id']]);
+    } elseif ($previous) aiws_session_end((string) $previous['id'], 'another account signed in');
     return (string) $login['return_to'];
 }
 

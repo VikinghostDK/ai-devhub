@@ -205,6 +205,10 @@ bodies on `/api/*/conversations/*/files` and `/api/*/skills/import` (and up to 9
 above the runner's 15 s keep-alive). Some proxies limit request bodies to 100 MB; the page sends files over
 90 MB in pieces.
 
+The address of a page preview (`/preview/<token>/`, and `/api/<tab>/preview/<token>` when it is closed) holds the
+preview's only key. nginx here does not log it; switch the proxy's access log off for these two paths as well. The proxy must
+not add or replace a `Content-Security-Policy` or `X-Frame-Options` on `/preview/`.
+
 ## Files and uploads
 
 - `/api/<tab>/fs/file` and `/fs/zip`: PHP checks the session and the path, then hands over with
@@ -213,6 +217,11 @@ above the runner's 15 s keep-alive). Some proxies limit request bodies to 100 MB
   CSP.
 - `POST /api/<tab>/fs/upload` (up to 2 GB) and `PUT /api/<tab>/fs/upload/<id>?offset=<n>` (one piece): nginx
   asks PHP first (`auth_request`), then streams the body to the runner as it arrives.
+- `GET /preview/<token>/<path>` (page previews): PHP checks the token, never a cookie, and hands over with
+  `X-Accel-Redirect` to the named location `@aiws_preview`, which streams the file from the runner's `/fs/preview`.
+  nginx sets the sandboxing headers on every answer, its own errors included, drops the runner's, and writes nothing to a
+  log. The policy comes from PHP in `X-Aiws-Preview-Csp`; without one a policy that allows nothing is sent.
+  `/api/<tab>/preview/` (closing one) goes to PHP, unlogged too.
 - A tab that does not exist answers 404 on these addresses and on `/live/`; a tab whose runner is down, 502.
   Tabs come and go without an nginx reload.
 

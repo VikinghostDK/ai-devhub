@@ -23,7 +23,7 @@ if (preg_match('~^/api/([a-z][a-z0-9-]{1,23})/fs/file~', $_SERVER['REQUEST_URI']
 http_response_code(200);
 PHP
 render() { local text; text=$(cat "$SRV/nginx/aiws.conf.in")
-  for kv in LISTEN=127.0.0.1:$PORT ROOT=$T/root FPM=$T/fpm.sock RUNDIR=$T/run CONFIG=$T/site.php LOGIN_RATE=1r/m; do text=${text//"@${kv%%=*}@"/"${kv#*=}"}; done
+  for kv in LISTEN=127.0.0.1:$PORT ROOT=$T/root FPM=$T/fpm.sock RUNDIR=$T/run CONFIG=$T/site.php LOGIN_RATE=1r/m ACCESS_LOG=$T/access.log; do text=${text//"@${kv%%=*}@"/"${kv#*=}"}; done
   printf '%s\n' "$text"; }
 render > "$T/site.conf"
 grep -q '@[A-Z_]*@' "$T/site.conf" && { echo "unrendered placeholder"; exit 1; }

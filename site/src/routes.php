@@ -7,7 +7,7 @@ declare(strict_types=1);
  * the live stream, and POST /fs/upload (up to 2 GB, streamed straight to the runner).
  *
  * Kinds: json (passed through by PHP), upload (≤ 50 MB, copied by PHP in pieces),
- * download (streamed by PHP), accel (PHP checks, then nginx streams it from the runner: Range, zips).
+ * preview-* (answered by the site itself), download (streamed by PHP), accel (PHP checks, then nginx streams it from the runner: Range, zips).
  */
 
 const AIWS_ID = '[A-Za-z0-9_-]{1,64}';
@@ -73,6 +73,8 @@ function aiws_routes(): array
         ["fs/upload/$id/finish", ['POST' => 'json'], []],
         ["fs/upload/$id", ['DELETE' => 'json'], []],
         ["fs/search", ['GET' => 'json'], ['q', 'path']],
+        ["preview", ['POST' => 'preview-start'], []],                 // a page preview (preview.php): the site's own, not passed on
+        ["preview/" . AIWS_PREVIEW_TOKEN, ['DELETE' => 'preview-end'], []],
         ["roles", ['GET' => 'json', 'POST' => 'json'], []],              // team mode: roles and saved teams, ids the runner's own
         ["roles/$id", ['PATCH' => 'json', 'DELETE' => 'json'], []],
         ["teams", ['GET' => 'json', 'POST' => 'json'], []],

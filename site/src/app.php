@@ -13,6 +13,8 @@ const AIWS_RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'imag
 
 function aiws_main(): void
 {
+    // Its own world: other headers, no session, no pages. nginx alone decides that a request is one.
+    if (($_SERVER['AIWS_ROUTE'] ?? '') === 'preview') aiws_preview_serve();
     $path = aiws_path();
     $method = aiws_method();
     $api = str_starts_with($path, '/api/') || $path === '/logout';
@@ -158,6 +160,8 @@ function aiws_api(string $category, string $rest): never
         'upload' => aiws_api_upload($category, $path),
         'download' => aiws_api_download($category, $path),
         'accel' => aiws_api_accel($category, $path),
+        'preview-start' => aiws_api_preview_start($category, $session),
+        'preview-end' => aiws_api_preview_end($category, explode('/', $path)[2], $session),
         'mcp-login' => aiws_api_mcp_login($category, $path, $session),
         'import' => str_starts_with(strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? '')), 'application/json')
             ? aiws_api_json($category, $method, $path) : aiws_api_upload($category, $path, false),

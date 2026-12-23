@@ -75,6 +75,16 @@ server {
         proxy_read_timeout 3600s;
     }
 
+    # Page previews: their addresses hold a key, so they stay out of the log.
+    location ~ "^/(preview|api/[^/]+/preview)/" {
+        access_log off;
+        proxy_pass http://192.0.2.10:80;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
     location / {
         proxy_pass http://192.0.2.10:80;
         proxy_http_version 1.1;

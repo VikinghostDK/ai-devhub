@@ -143,7 +143,7 @@ function harness_start(): void
     file_put_contents("$dir/fpm.conf", "[global]\npid = $dir/fpm.pid\nerror_log = $dir/fpm.log\ndaemonize = no\n\n"
         . h_render(H_SERVER . '/php/aiws-pool.conf.in', $vars) . "\nphp_admin_flag[opcache.enable] = off\n");
     $site_conf = h_render(H_SERVER . '/nginx/aiws.conf.in', ['@LISTEN@' => '127.0.0.1:' . $h['port'], '@ROOT@' => "$site/public",
-        '@FPM@' => "$dir/fpm.sock", '@RUNDIR@' => "$dir/run", '@CONFIG@' => "$dir/site.php", '@LOGIN_RATE@' => '60000r/m']);
+        '@FPM@' => "$dir/fpm.sock", '@RUNDIR@' => "$dir/run", '@CONFIG@' => "$dir/site.php", '@LOGIN_RATE@' => '60000r/m', '@ACCESS_LOG@' => "$dir/nginx/access.log"]);
     // Until the template carries the tab-id pattern itself, a fixed list of names in a named group
     // ("(?<aiws_cat>one|two)") becomes that pattern here.
     $site_conf = preg_replace('/\(\?<(aiws_[a-z0-9]+)>[a-z]+(?:\|[a-z]+)+\)/', '(?<$1>[a-z][a-z0-9-]{1,23})', $site_conf);

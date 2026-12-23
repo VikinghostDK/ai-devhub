@@ -127,6 +127,7 @@ function aiws_recheck_all(): ?string
         if ($v['verdict'] === 'checked') $db->prepare('UPDATE sessions SET checked = ? WHERE id = ?')->execute([$now, $row['id']]);
     }
     $db->prepare('DELETE FROM logins WHERE created < ?')->execute([$now - aiws_config()['login_ttl']]);
+    aiws_preview_prune();
     $ended = (string) aiws_meta('ended', '0');
     return $ended === aiws_meta('ended_seen', '0') ? null : $ended;
 }
