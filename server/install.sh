@@ -76,7 +76,7 @@ if [ -f "$SRC/runner/src/main.ts" ]; then replace_dir "$SRC/runner" "$OPT/runner
 runner_changed=no; [ "$runner_before" = "$(tree_hash "$OPT/runner")" ] || runner_changed=yes
 chmod 0755 "$OPT"/server/bin/ai-login "$OPT"/server/bin/ai-login-all "$OPT"/server/bin/aiws-allow "$OPT"/server/bin/aiws-tabd \
   "$OPT"/server/bin/aiws-tabs-setup "$OPT"/server/bin/aiws-firewall "$OPT"/server/bin/aiws-netns "$OPT"/server/bin/aiws-backup \
-  "$OPT"/server/bin/aiws-recheck "$OPT"/server/bin/sandbox-check
+  "$OPT"/server/bin/aiws-recheck "$OPT"/server/bin/sandbox-check "$OPT"/server/bin/aiws-opsd
 ln -sfn "$OPT/server/bin/ai-login" /usr/local/sbin/ai-login
 ln -sfn "$OPT/server/bin/ai-login-all" /usr/local/sbin/ai-login-all
 ln -sfn "$OPT/server/bin/aiws-allow" /usr/local/sbin/aiws-allow
@@ -173,7 +173,7 @@ node -v
 step "PHP pool"
 render "$SRC/server/php/aiws-pool.conf.in" /etc/php/8.4/fpm/pool.d/aiws.conf \
   USER=www-data NGINX_USER=www-data FPM="$FPM_SOCK" LOG=/var/log/aiws/php/php-error.log MEMORY=64M \
-  BASEDIR="$OPT/site:/var/lib/aiws/site:/etc/aiws/site.php:/etc/aiws/tabs.json:/run/aiws:/run/aiws-tabs.sock" STATE=/var/lib/aiws/site
+  BASEDIR="$OPT/site:/var/lib/aiws/site:/etc/aiws/site.php:/etc/aiws/tabs.json:/run/aiws:/run/aiws-tabs.sock:/run/aiws-ops.sock" STATE=/var/lib/aiws/site
 [ -f /etc/php/8.4/fpm/pool.d/www.conf ] && mv /etc/php/8.4/fpm/pool.d/www.conf /etc/php/8.4/fpm/pool.d/www.conf.disabled
 php-fpm8.4 -t 2>&1 | tail -1
 systemctl enable -q php8.4-fpm; systemctl restart php8.4-fpm
@@ -236,9 +236,9 @@ ln -sfn /etc/nginx/sites-available/aiws /etc/nginx/sites-enabled/aiws
 nginx_reload
 
 step "the helpers' sockets"
-systemctl enable -q aiws-allow.socket aiws-tabs.socket
-systemctl restart aiws-allow.socket aiws-tabs.socket
-systemctl reset-failed 'aiws-allow@*' 'aiws-tabs@*' 2>/dev/null || true
+systemctl enable -q aiws-allow.socket aiws-tabs.socket aiws-ops.socket
+systemctl restart aiws-allow.socket aiws-tabs.socket aiws-ops.socket
+systemctl reset-failed 'aiws-allow@*' 'aiws-tabs@*' 'aiws-ops@*' 2>/dev/null || true
 
 step "parts from the other tasks (run when their files exist)"
 if [ -f "$SRC/server/mcp/install-mcp.sh" ]; then bash "$SRC/server/mcp/install-mcp.sh"; fi

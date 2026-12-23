@@ -1,0 +1,13 @@
+[Unit]
+Description=AI DevHub: state of the server for the Server page (socket)
+
+[Socket]
+ListenStream=/run/aiws-ops.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
