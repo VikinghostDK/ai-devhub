@@ -7,7 +7,7 @@
 // - Everything is bounded: time, output, number of files.
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, readFileSync, readSync, readlinkSync, rmSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, readFileSync, readSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { GitDiff, GitFile, GitState } from './contract.ts';
 import { ApiError } from './files.ts';
@@ -282,6 +282,7 @@ export class Git {
       try { git = f.openChildDir(root, '.git'); } catch {
         return { problem: 'This project\'s .git is a link or a file that points to a repository somewhere else, so it cannot be used here.' };
       }
+      if (!readdirSync(git.path).length) return null;   // an empty folder is no repository
       const at = (n: string) => lstatSync(`${git!.path}/${n}`, { throwIfNoEntry: false });
       if (at('commondir')) return { problem: 'This is an extra work tree of a repository somewhere else, so it cannot be used here.' };
       if (!at('HEAD')?.isFile() || !at('objects')?.isDirectory() || !at('refs')?.isDirectory()) return { problem: 'Git cannot read this repository.' };
