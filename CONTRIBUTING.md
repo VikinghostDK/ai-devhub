@@ -74,8 +74,12 @@ php site/tests/run.php unit
 **Site, browser code** (Node.js, the same as for the runner):
 
 ```
-node --test site/tests/js/
+node --test site/tests/js/*.test.mjs
 ```
+
+To check the Team view in a browser, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory site`
+from the repository root and open `http://127.0.0.1:8080/tests/team-view.html`. The page should show
+**Passed** above the sample chat. It uses local fixtures and makes no AI calls.
 
 **Site, integration tests.** These start nginx, PHP-FPM, a mock sign-in provider and mock runners from the same
 templates the installer uses. Run them as root on a Debian 13 machine that has the packages the installer installs:

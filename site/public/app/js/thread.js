@@ -88,7 +88,7 @@ export default function thread(ctx) {
     const where = target(a, conv);
     const whole = String(a.detail || a.title || '');
     const summary = String(a.title || whole);
-    const member = ctx.team.memberName(a.member, conv) || speaker;
+    const member = (teamView && members.get(a.member)?.name) || ctx.team.memberName(a.member, conv) || speaker;
     const who = member || NAMES[SPEAKER[a.provider]] || a.provider;
     if (a.state !== 'pending') {
       const line = h('div', { role: 'status', class: 'decided', text: (member ? member + ' · ' : '') + `${DECIDED[a.state] || 'Stopped'} · Likely target · ${where.label} · ${summary}` });
@@ -168,14 +168,27 @@ export default function thread(ctx) {
     else {
       // A tool that went through an approval is shown by its card, not twice.
       const asked = new Set(approvals.flatMap((a) => [a.id, 'title:' + a.title]));
-      if (m.thinking) copy.append(h('details', { 'data-run': 'thinking' }, h('summary', { text: 'Thinking' }),
+      const log = teamView && m.member ? h('div', { class: 'memberLog' }) : copy;
+      if (m.thinking) log.append(h('details', { 'data-run': 'thinking' }, h('summary', { text: 'Thinking' }),
         h('pre', { class: 'remoteOutput', tabindex: '0', 'aria-label': 'Thinking', text: m.thinking })));
-      for (const t of m.tools) if (!asked.has(t.id) && !asked.has('title:' + t.title)) copy.append(toolRun(t));
+      for (const t of m.tools) if (!asked.has(t.id) && !asked.has('title:' + t.title)) log.append(toolRun(t));
+      const inline = approvals.filter(a => a.state !== 'pending' || (!teamView && !['separate', 'advice', 'work'].includes(m.part)));
+      if (log !== copy) {
+        if (inline.length) log.append(h('div', { class: 'approval' }, inline.map(a => commandCard(a, conv, speaker))));
+        if (log.childNodes.length) {
+          const ongoing = m.tools.findLast(t => t.status === 'running');
+          const failed = m.tools.filter(t => t.status === 'failed' || t.status === 'refused').length;
+          const count = m.tools.length;
+          copy.append(h('details', { class: 'memberActivity', 'data-run': 'activity' },
+            h('summary', {}, icon('tool', 14), 'Activity', count > 0 && h('span', { text: count + (count === 1 ? ' tool' : ' tools') }),
+              failed > 0 && h('span', { class: 'bad', text: failed + ' failed or refused' }),
+              ongoing && h('span', { class: 'cut', text: ongoing.title }), icon('down', 14)), log));
+        }
+      }
       if (m.text) copy.append(markdownCopy(m.text));
       for (const f of m.files) append(copy, [fileView(f, conv)]);
       // Pending decisions in a folded reply stay outside its disclosure.
-      const inline = approvals.filter((a) => a.state !== 'pending' || !['separate', 'advice', 'work'].includes(m.part));
-      if (inline.length) copy.append(h('div', { class: 'approval' }, inline.map(a => commandCard(a, conv, speaker))));
+      if (log === copy && inline.length) copy.append(h('div', { class: 'approval' }, inline.map(a => commandCard(a, conv, speaker))));
     }
     const status = m.part === 'work' && m.status === 'limit' ? 'Limit reached' : STATUS_NOTE[m.status];
     const symbol = { queued: 'clock', stopped: 'stop', signed_out: 'lock', failed: 'alert', interrupted: 'alert', limit: 'alert' }[m.status];
@@ -183,23 +196,26 @@ export default function thread(ctx) {
       icon(symbol || 'info', 16), h('span', {}, status && h('strong', { text: status }),
         m.note && m.note !== status ? h('span', { text: m.note }) : null)));
     if (m.part === 'work') {
-      const from = ctx.team.memberName(m.assignedBy, conv) || 'Lead';
+      const from = (teamView && members.get(m.assignedBy)?.name) || ctx.team.memberName(m.assignedBy, conv) || 'Lead';
       const job = ctx.team.roleOf(m.role);
+      const lengthy = teamView && (m.task?.length > 220 || m.task?.split('\n').length > 3);
       const state = active === 'waiting' ? 'Needs approval' : active ? 'Working' : status || 'Done';
       const indicator = active ? astra(active) : icon(m.status === 'queued' ? 'clock' : status ? 'alert' : 'check', 15);
       const label = h('summary', {},
         h('span', { class: 'handoff' }, from, icon('arrow', 15), mark(i), h('strong', { text: speaker || NAMES[i] }),
           h('span', { class: 'replyState', role: 'status' }, indicator, state), icon('down', 15)),
-        h('span', { class: 'assignmentTask', text: m.task }),
+        h('span', { class: 'assignmentTask', text: lengthy ? short(m.task).slice(0, 170) + '…' : m.task }),
         h('span', { class: 'workMeta' }, [role !== speaker && role, NAMES[i], ctx.modelName(m.author, m.model),
           job && (job.writes ? 'Can write' : 'Read only'), clock(m.createdAt)].filter(Boolean).join(' · ')));
       if (!copy.childNodes.length) copy.append(h('p', { class: 'notice', text: m.status === 'queued' ?
         'Waiting for an available slot. Only one member can write at a time.' : active ? 'Waiting for output…' : 'No text returned.' }));
+      if (lengthy) copy.prepend(h('details', { 'data-run': 'instructions', class: 'fullTask' },
+        h('summary', { text: 'Full instructions' }), h('div', { text: m.task })));
       if (m.changed?.length) copy.append(h('div', { class: 'workMeta' },
         h('strong', { text: 'Changed files' }), m.changed.map(path => h('div', { text: path }))));
       return h('article', { class: 'assignment', 'data-id': m.id, 'data-part': 'work' },
-        h('details', { 'data-run': 'assignment', open: m.status === 'running' }, label, copy),
-        approvals.filter(a => a.state === 'pending').map(a => commandCard(a, conv, speaker)));
+        h('details', { 'data-run': 'assignment', open: teamView || m.status === 'running' }, label, copy),
+        !teamView && approvals.filter(a => a.state === 'pending').map(a => commandCard(a, conv, speaker)));
     }
     const attrs = { class: 'speaker s' + i, 'data-id': m.id, 'data-part': m.part };
     if (i === 3) {
@@ -242,7 +258,7 @@ export default function thread(ctx) {
     const entries = messages.map((m) => {
       const name = NAMES[SPEAKER[m.author]] || m.author;
       const approvals = (byMessage.get(m.id) || []).filter((a) => a.state === 'pending');
-      pending.push(...approvals);
+      if (!teamView) pending.push(...approvals);
       if (!round.entries.has(m.id)) {
         const id = 'reply-' + ++serial;
         const toggle = h('button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': id });
@@ -296,9 +312,15 @@ export default function thread(ctx) {
   function groupOf(m) { return m.group ?? m.id; }
   function grouped(messages, byMessage, conv, groups) {
     const list = [];
-    const seen = new Set();
+    const seen = new Set(), tasks = new Set();
+    const latest = [...batches.keys()].at(-1);
     for (const m of messages) {
       const group = groupOf(m);
+      if (teamView && !selected && batches.has(group) && !tasks.has(group)) {
+        tasks.add(group);
+        list.push(batchNode(group, batches.get(group), group === latest));
+      }
+      if (!visible(m)) continue;
       if (m.author !== 'user' && groups.has(group) && !seen.has(group)) {
         seen.add(group);
         list.push(fold(group, groups.get(group), byMessage, conv));
@@ -310,51 +332,238 @@ export default function thread(ctx) {
 
   function atBottom() { return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 12; }
 
-  // Keep concurrent work reachable even when a long answer pushes it off screen.
-  const liveWork = h('div', { class: 'liveWork', role: 'group', 'aria-label': 'Work this turn', hidden: true });
-  $('#chat footer').prepend(liveWork);
-  let liveKey = '';
-  function drawWork(cur) {
-    if (cur?.conversation.mode !== 'team' || !cur.conversation.busy) {
-      liveWork.hidden = true;
-      liveKey = '';
-      return;
-    }
-    const start = cur.messages.findLastIndex(m => m.author === 'user');
-    const work = cur.messages.slice(start + 1).filter(m => m.part === 'work');
-    const waiting = new Set(cur.approvals.filter(a => a.state === 'pending').map(a => a.messageId));
-    const active = work.filter(m => waiting.has(m.id) || ['running', 'queued'].includes(m.status))
-      .sort((a, b) => Number(waiting.has(b.id)) - Number(waiting.has(a.id)));
-    const key = JSON.stringify([cur.conversation.id, work.length, active.map(m => [m.id, m.status, waiting.has(m.id)])]);
-    if (key === liveKey) return;
-    liveKey = key;
-    liveWork.hidden = !active.length;
-    const focused = liveWork.contains(document.activeElement) && document.activeElement.dataset.work;
-    fill(liveWork, active.map(m => {
-      const needs = waiting.has(m.id);
-      const queued = m.status === 'queued';
-      const state = needs ? 'Needs approval' : queued ? 'Queued' : 'Working';
-      const name = ctx.team.speaker(m) || m.author;
-      return h('button', { 'data-work': m.id, title: name + ' · ' + state + ' · ' + m.task,
-        'aria-label': name + ', ' + state + ', ' + m.task, onclick: () => {
+  // Team conversations keep one transcript. These views are projections by member id,
+  // so two people sharing a provider, model or role still have separate histories.
+  const chat = $('#chat');
+  const chatButton = h('button', { type: 'button', class: 'teamHome', onclick: () => selectMember(null) },
+    icon('chat', 17), h('span', {}, 'Chat', h('span', { class: 'homeExtra', text: ' overview' })));
+  const roster = h('div', { class: 'teamRoster' });
+  const count = h('span');
+  const rail = h('section', { class: 'teamRail', hidden: true, 'aria-label': 'Team activity' },
+    h('div', { class: 'railTitle' }, icon('people', 19), 'Team activity', count), chatButton, roster);
+  rail.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    const buttons = [...rail.querySelectorAll('button')];
+    const index = buttons.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 :
+      index + (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1);
+    buttons[(next + buttons.length) % buttons.length].focus();
+  });
+  scroll.before(rail);
+  const focusLine = h('div', { class: 'teamFocus', hidden: true });
+  el.before(focusLine);
+  const summaries = new Map(), cards = new Map(), positions = new Map(), decisions = new Map();
+  let selected = null, teamView = false, focusKey = '', lastPrompt = null;
+  let members = new Map(), batches = new Map(), waiting = new Set(), context = new Set();
+  const statusOf = m => !m ? 'idle' : waiting.has(m.id) ? 'waiting' : m.status;
+  const labelOf = state => ({ idle: 'Idle', running: 'Working', waiting: 'Approval', done: 'Done' })[state] || STATUS_NOTE[state] || state;
+  const badge = state => h('span', { class: 'teamStatus', 'data-state': state },
+    state === 'done' ? icon('check', 13) : state === 'queued' ? icon('clock', 13)
+      : state === 'running' || state === 'idle' ? h('i') : icon('alert', 13), labelOf(state));
+  const short = text => (text || '').slice(0, 250).trim().replace(/\s+/g, ' ');
+  const taskTitle = m => short(m.task) || 'Assignment';
+  const currentWork = (person) => {
+    const ms = person.messages;
+    return ms.find(m => waiting.has(m.id)) || ms.findLast(m => m.status === 'running') ||
+      ms.findLast(m => m.status === 'queued') || (person.prompt === lastPrompt ? ms.at(-1) : null);
+  };
+
+  function selectMember(id, task) {
+    if (!teamView || (id && !members.has(id))) return;
+    if (selected === id && !task) return;
+    if (selected !== id) positions.set(selected, { top: scroll.scrollTop, stuck });
+    selected = id;
+    const pos = positions.get(id);
+    stuck = pos?.stuck ?? true;
+    draw(true);
+    if (!stuck && pos) scroll.scrollTop = pos.top;
+    const button = id ? cards.get(id)?.node : chatButton;
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!pos && id && !task) {
+      const current = currentWork(members.get(id)) || members.get(id).messages.at(-1);
+      if (current && !['running', 'queued'].includes(current.status)) {
+        const node = drawn.get(current.id)?.node;
+        if (node) {
           stuck = false;
-          const node = drawn.get(m.id)?.node;
-          const target = node?.querySelector('[data-vote=refuse]') || node?.querySelector('summary');
-          target?.focus({ preventScroll: true });
-          (target?.closest('.request') || target)?.scrollIntoView({ block: 'center' });
-        } }, needs ? astra('waiting') : queued ? icon('clock', 15) : astra(),
-        h('span', { class: 'cut', text: name }), (queued || needs) && h('small', { text: state }));
-    }), h('small', { text: work.length + ' / 16 assigned', title: 'Up to 30 minutes per assignment' }));
-    if (focused) ([...liveWork.querySelectorAll('button')].find(b => b.dataset.work === focused) || $('#chat textarea')).focus();
+          node.scrollIntoView({ block: 'start' });
+          stuck = atBottom();
+        }
+      }
+    }
+    if (task) {
+      const row = drawn.get(task)?.node;
+      const body = row?.querySelector('[data-run=assignment]');
+      if (body) {
+        body.open = true;
+        stuck = false;
+        row.scrollIntoView({ block: 'start' });
+        body.querySelector('summary')?.focus({ preventScroll: true });
+        stuck = atBottom();
+      }
+    }
+    if (id && members.get(id)?.messages.some(m => waiting.has(m.id))) reviewPending(id);
+  }
+
+  function rosterButton(person, lead) {
+    const { id, name, role, provider, messages } = person;
+    if (!cards.has(id)) cards.set(id, { node: h('button', { type: 'button', class: 'teamCard',
+      'aria-controls': 'thread', onclick: () => selectMember(id) }) });
+    const card = cards.get(id);
+    const m = currentWork(person);
+    const state = statusOf(m);
+    const job = ctx.team.roleOf(role)?.title || role;
+    const sub = [lead && name !== 'Lead' ? 'Lead' : job !== name && job, NAMES[SPEAKER[provider]]].filter(Boolean).join(' · ');
+    const tool = m?.tools.findLast(t => t.status === 'running');
+    const activity = state === 'waiting' ? 'Review the pending request' : short(tool?.title) || short(m?.task) ||
+      (state === 'running' ? 'Preparing a response' : !m && messages.length ?
+        messages.length + (messages.length === 1 ? ' earlier response' : ' earlier responses') : '');
+    const key = JSON.stringify([name, provider, sub, state, activity, messages.length]);
+    if (card.key !== key) {
+      card.key = key;
+      card.node.title = [name, sub, labelOf(state), activity].filter(Boolean).join(' · ');
+      fill(card.node, h('span', { class: 'railMark' }, mark(SPEAKER[provider])),
+        h('strong', { class: 'cut', text: name }), badge(state),
+        h('small', { class: 'cut', text: sub }),
+        activity && h('span', { class: 'railTask', text: activity }));
+    }
+    card.node.setAttribute('aria-pressed', String(selected === id));
+    return card.node;
+  }
+
+  function prepareTeam(cur, fresh) {
+    const c = cur?.conversation;
+    const enabled = c?.mode === 'team' && !!cur.messages.length;
+    if (fresh || teamView !== enabled) {
+      selected = lastPrompt = null;
+      summaries.clear(); cards.clear(); positions.clear(); decisions.clear();
+      members.clear(); batches.clear(); context.clear(); focusKey = '';
+      rail.hidden = focusLine.hidden = true;
+      roster.replaceChildren();
+      chat.classList.remove('hasTeamRail');
+      scroll.setAttribute('aria-label', 'Conversation');
+      stuck = true;
+    }
+    teamView = enabled;
+    if (!enabled) return;
+    rail.hidden = false;
+    chat.classList.add('hasTeamRail');
+    waiting = new Set(cur.approvals.filter(a => a.state === 'pending').map(a => a.messageId));
+    members = new Map((c.members || []).map(p => [p.id, { ...p, messages: [] }]));
+    batches = new Map();
+    context = new Set();
+    let prompt = null;
+    for (const m of cur.messages) {
+      if (m.author === 'user') { prompt = m.id; continue; }
+      if (!m.member) continue;
+      if (!members.has(m.member)) members.set(m.member, { id: m.member, role: m.role, provider: m.author,
+        name: drawn.get(m.id)?.speaker || ctx.team.roleOf(m.role)?.title || m.role || m.author, messages: [] });
+      const person = members.get(m.member);
+      person.messages.push(m);
+      person.prompt = prompt;
+      if (prompt && m.member === selected) context.add(prompt);
+      if (m.part === 'work') {
+        const batch = groupOf(m);
+        if (!batches.has(batch)) batches.set(batch, []);
+        batches.get(batch).push(m);
+      }
+    }
+    // A new prompt returns to the shared conversation. Viewing a role never changes routing.
+    if ((lastPrompt && prompt !== lastPrompt) || (selected && !members.has(selected))) {
+      selected = null; stuck = true; positions.clear();
+    }
+    lastPrompt = prompt;
+    const people = [...members.values()];
+    const lead = c.members?.[0]?.id;
+    const active = people.filter(p => statusOf(currentWork(p)) === 'running').length;
+    const caption = active ? active + ' active' : people.length + (people.length === 1 ? ' member' : ' members');
+    if (count.textContent !== caption) count.textContent = caption;
+    chatButton.setAttribute('aria-pressed', String(!selected));
+    reconcile(roster, people.map(person => rosterButton(person, person.id === lead)));
+    const who = members.get(selected);
+    focusLine.hidden = !who;
+    if (who) {
+      const key = JSON.stringify([who.id, who.name, who.messages.length, who.role, who.provider]);
+      if (focusKey !== key) {
+        focusKey = key;
+        const job = ctx.team.roleOf(who.role)?.title;
+        const info = [job && who.name !== job && job, NAMES[SPEAKER[who.provider]],
+          who.messages.length + (who.messages.length === 1 ? ' response' : ' responses')].filter(Boolean).join(' · ');
+        fill(focusLine, h('button', { type: 'button', onclick: () => selectMember(null), 'aria-label': 'Back to chat' },
+          icon('back', 16), 'Chat'), mark(SPEAKER[who.provider]), h('strong', { class: 'cut', text: who.name }),
+          h('span', { class: 'cut', text: info, title: info }));
+      }
+    }
+    scroll.setAttribute('aria-label', who ? 'Activity for ' + who.name : 'Conversation');
+  }
+
+  function visible(m) {
+    if (!teamView) return true;
+    if (!selected) return m.part !== 'work' || !m.member;
+    return m.member === selected || context.has(m.id);
+  }
+
+  function batchNode(id, jobs, latest) {
+    if (!summaries.has(id)) {
+      const head = h('summary');
+      const list = h('div');
+      const root = h('details', { class: 'taskSummary', open: latest }, head, list);
+      summaries.set(id, { root, head, list, buttons: new Map() });
+    }
+    const block = summaries.get(id);
+    if (block.latest && !latest && !block.root.contains(document.activeElement)) block.root.open = false;
+    block.latest = latest;
+    const done = jobs.filter(m => m.status === 'done').length;
+    const issues = jobs.some(m => !['running','queued','done'].includes(m.status));
+    const key = [jobs.length, done, issues].join('/');
+    if (block.key !== key) {
+      block.key = key;
+      fill(block.head, icon('people', 17), h('strong', { text: 'Team tasks' }),
+        issues && h('span', { class: 'bad', text: 'Check results' }),
+        h('span', { class: 'taskCount', text: done + ' of ' + jobs.length + ' done' }), icon('down', 15));
+    }
+    reconcile(block.list, jobs.map(m => {
+      if (!block.buttons.has(m.id)) block.buttons.set(m.id, { node: h('button', { type: 'button',
+        onclick: () => selectMember(m.member, m.id) }) });
+      const row = block.buttons.get(m.id);
+      const name = members.get(m.member).name, state = statusOf(m);
+      const key = JSON.stringify([name, state, taskTitle(m)]);
+      if (row.key !== key) {
+        row.key = key;
+        row.node.title = name + ' · ' + taskTitle(m);
+        fill(row.node, mark(SPEAKER[m.author]), h('strong', { class: 'cut', text: name }),
+          h('span', { class: 'cut taskTitle', text: taskTitle(m) }), badge(state), icon('right', 14));
+      }
+      return row.node;
+    }));
+    return block.root;
+  }
+
+  function appendTeamNotices(cur, nodes) {
+    if (selected && !nodes.length) {
+      nodes.push(h('p', { class: 'emptyMember', text: 'No work yet for ' + members.get(selected).name + '.' }));
+    }
+    // Every pending decision stays visible even when another member is selected.
+    const pending = cur.approvals.filter(a => a.state === 'pending');
+    const keep = new Set();
+    for (const a of pending) {
+      const key = JSON.stringify([a.id, a.title, a.detail, a.member, cur.conversation.servers]);
+      keep.add(key);
+      if (!decisions.has(key)) decisions.set(key, commandCard(a, cur.conversation, members.get(a.member)?.name));
+      nodes.push(decisions.get(key));
+    }
+    for (const key of decisions.keys()) if (!keep.has(key)) decisions.delete(key);
   }
 
   function draw(force = false) {
     const cur = client.state.current;
-    drawWork(cur);
     const convId = cur ? JSON.stringify([client.state.category, cur.conversation.id]) : null;
     const fresh = convId !== shownFor;
     if (fresh) { drawn.clear(); rounds.clear(); shownFor = convId; }
     if (fresh) { stuck = true; seenApprovals.clear(); }
+    prepareTeam(cur, fresh);
     const stick = fresh || stuck || !!el.firstElementChild?.classList.contains('teamWelcome');
     if (!cur || (!cur.messages.length && !cur.approvals.some((a) => a.state === 'pending'))) {
       const s = client.state;
@@ -398,11 +607,12 @@ export default function thread(ctx) {
       groups.get(group).push(m);
     }
     cur.messages.forEach((m) => {
+      if (!visible(m)) return;
       const approvals = byMessage.get(m.id) || [];
       const lead = m.part === 'lead' || (m.author !== 'user' && m.part !== 'advice' && groups.get(groupOf(m))?.[0].part === 'advice');
       const old = drawn.get(m.id);
       // Keep attribution stable when the next turn uses a different roster.
-      const speaker = old?.speaker ?? ctx.team.speaker(m, cur.conversation);
+      const speaker = old?.speaker ?? (teamView && members.get(m.member)?.name || ctx.team.speaker(m, cur.conversation));
       const job = ctx.team.roleOf(m.role);
       let role = m.part === 'merged' ? 'Merged answer' : lead ? 'Lead' : '';
       if (m.part === 'work') role = job?.title || m.role;
@@ -411,7 +621,7 @@ export default function thread(ctx) {
         const title = leads ? 'Lead' : job?.title;
         role = old?.role ?? (title && title !== speaker ? title : '');
       }
-      const key = keyOf(m, approvals, servers) + '|' + role + '|' + job?.writes;
+      const key = keyOf(m, approvals, servers) + '|' + teamView + '|' + role + '|' + job?.writes;
       if (old && old.key === key) return;
       // A streaming answer is redrawn at most every 60 to 400 ms, more rarely the longer it is.
       if (old && !force && m.status === 'running' && old.status === 'running') {
@@ -419,7 +629,7 @@ export default function thread(ctx) {
         if (now - old.at < wait) { pending = true; return; }
       }
       const node = messageNode(m, cur.conversation, approvals, role, speaker);
-      if (old && old.node.isConnected) {
+      if (old) {
         const runs = [...node.querySelectorAll('[data-run]')];
         const restore = [];
         const vote = old.node.contains(document.activeElement) && document.activeElement.dataset.vote && document.activeElement.dataset;
@@ -428,25 +638,28 @@ export default function thread(ctx) {
         for (const before of old.node.querySelectorAll('[data-run]')) {
           const after = runs.find((r) => r.dataset.run === before.dataset.run);
           if (!after) continue;
-          if (before.dataset.run === 'assignment' && old.status === 'queued' && m.status === 'running') continue;
+          if (!teamView && before.dataset.run === 'assignment' && old.status === 'queued' && m.status === 'running') continue;
           after.open = before.open;
           const top = before.lastElementChild.scrollTop;
-          const focused = before.contains(document.activeElement) && document.activeElement.tagName;
+          const focused = document.activeElement?.closest('[data-run]') === before && document.activeElement.tagName;
           restore.push(() => {
             after.lastElementChild.scrollTop = top;
             if (focused) after.querySelector(focused)?.focus({ preventScroll: true });
           });
         }
-        old.node.replaceWith(node);
+        if (old.node.isConnected) old.node.replaceWith(node);
         restore.forEach((f) => f());
       }
       drawn.set(m.id, { key, node, at: now, status: m.status, speaker, role });
     });
     const nodes = grouped(cur.messages, byMessage, cur.conversation, groups);
-    const known = new Set(cur.messages.map((m) => m.id));
-    const orphans = cur.approvals.filter((a) => !known.has(a.messageId) && a.state === 'pending');
-    const list = orphans.length ? [...nodes, ...orphans.map((a) => h('div', { class: 'approval' }, [commandCard(a, cur.conversation)].flat()))] : nodes;
-    reconcile(el, list);
+    if (teamView) appendTeamNotices(cur, nodes);
+    else if (cur.approvals.length) {
+      const known = new Set(cur.messages.map(m => m.id));
+      for (const a of cur.approvals) if (!known.has(a.messageId) && a.state === 'pending')
+        nodes.push(h('div', { class: 'approval' }, commandCard(a, cur.conversation)));
+    }
+    reconcile(el, nodes);
     if (stick) { scroll.scrollTop = scroll.scrollHeight; stuck = true; }
     if (fresh) arrive();
     showApprovals(fresh);
@@ -526,9 +739,12 @@ export default function thread(ctx) {
   }, true);
   ctx.imageSize = (url) => sizes[url] || null;
 
-  function reviewPending() {
-    $('#thread [data-vote=refuse]')?.focus({ preventScroll: true });
-    $('#thread .request')?.scrollIntoView({ block: 'center' });
+  function reviewPending(member) {
+    const id = member && client.state.current?.approvals.find(a => a.state === 'pending' && a.member === member)?.id;
+    const buttons = [...el.querySelectorAll('[data-vote=refuse]')];
+    const b = buttons.find(btn => btn.dataset.id === id) || buttons[0];
+    b?.focus({ preventScroll: true });
+    b?.closest('.request')?.scrollIntoView({ block: 'center' });
   }
 
   return { draw, reviewPending, atBottom, picture, viewImage };

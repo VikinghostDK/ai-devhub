@@ -8,7 +8,7 @@ You sign in with your own subscriptions and work from a browser. Each installati
 
 **[Install on Debian 13](#install)** · [Team mode](#team-mode) · [Screenshots](#screenshots) · [Latest release](https://github.com/VikinghostDK/ai-devhub/releases/latest) · [MIT licence](LICENSE)
 
-![AI DevHub Team mode showing a coding assignment, the changed file and a direct question to the reviewer](docs/screenshots/team.png)
+![AI DevHub showing the Team tasks overview and live status for each member](docs/screenshots/team.png)
 
 ## Choose a conversation mode
 
@@ -202,9 +202,13 @@ You can also create a role and choose whether it can write. **Save team** keeps 
 Choose **Use team** to apply the roster. You can edit members between replies. Changing a saved team leaves
 existing conversations alone.
 
-Try asking “Have the coder write a launch checklist and the reviewer look for missing steps.” Expand an
-assignment to see the task, response and any reported file changes. Start a message with a name such as
-`@Sam Lee` or a role such as `@reviewer` to speak to that member directly.
+Try asking “Have the coder write a launch checklist and the reviewer look for missing steps.”
+**Chat overview** keeps your messages and the lead’s replies together. Open an assignment in **Team tasks**
+to see its instructions, response and changed files. Select a member under **Team activity** to follow their
+work across the conversation. On smaller screens, swipe through the members above the chat.
+
+Pending approvals stay visible in every view. Selecting a member changes what you see. To send a message
+directly to that member, start it with a name such as `@Sam Lee` or a role such as `@reviewer`.
 
 Up to three readers can work alongside one writer. Writers take turns in the same folder and follow the
 conversation's approval and Bypass settings. The lead waits for writing assignments. Each message allows

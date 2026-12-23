@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Team view regression test</title>
+<output>Running…</output>
+<div id="chat"><div id="scroll"><div id="thread"></div></div></div>
+<dialog id="lightbox"><div></div></dialog>
+<script type="module">
+import * as dom from '../public/app/js/dom.js';
+import thread from '../public/app/js/thread.js';
+import { renderMarkdown, isInlineImage } from '../public/js/client.js';
+
+const { $ } = dom;
+function check(condition, message) {
+  if (!condition) {
+    $('output').textContent = message;
+    throw new Error(message);
+  }
+}
+const members = ['Lead', 'Sam', 'Alex'].map((name, i) => ({
+  id: 'm' + i, name, role: i ? 'coder' : 'lead', provider: 'claude',
+}));
+const conversation = { id: 'demo', mode: 'team', members, servers: [] };
+const message = (id, member, text, part = 'answer') => ({
+  id, member, text, part, group: 'g', author: member ? 'claude' : 'user', status: 'done',
+  createdAt: 1, tools: [], files: [], thinking: '', task: 'Task ' + id, assignedBy: 'm0',
+});
+const messages = [message('q', null, 'User prompt'), message('lead', 'm0', 'Lead summary'),
+  message('a', 'm1', 'First result', 'work'), message('b', 'm2', 'Second result', 'work')];
+const current = { conversation, messages, approvals: [] };
+const view = thread({
+  dom, renderMarkdown, isInlineImage, client: { state: { current, category: 'test' } },
+  team: { roleOf: () => null, speaker: () => null, memberName: () => null },
+  modelName: () => '', inFiles: () => false,
+});
+const shows = text => $('#thread').textContent.includes(text);
+view.draw();
+check(shows('Lead summary') && !shows('First result'), 'Overview should summarize assignments');
+check(document.querySelectorAll('.taskSummary button').length === 2, 'Expected both assignments');
+$('.taskSummary button').click();
+check(shows('User prompt') && shows('First result') && !shows('Second result'), 'Member history mixed');
+messages[3].status = 'running';
+messages[3].text = 'Unrelated stream';
+current.approvals.push({ id: 'ask', member: 'm2', messageId: 'b', state: 'pending', title: 'Run tests', kind: 'command' });
+view.draw();
+check(!shows('Unrelated stream') && shows('First result'), 'Another member replaced this view');
+check(document.querySelectorAll('[data-vote=allow]').length === 1, 'Expected one pending decision');
+$('.teamHome').click();
+check(shows('Lead summary') && !shows('First result'), 'Back to chat did not restore the overview');
+$('output').textContent = 'Passed';
+</script>

@@ -5,6 +5,8 @@ All notable changes to AI DevHub are listed here, newest first. The version numb
 
 ## Unreleased
 
+- Team mode now groups assignments in the chat overview. Select any member to follow their work.
+  Pending approvals stay visible in every view.
 - Opening **Models & updates** checks the live model lists. Choose **Check again** to retry without
   waiting for the scheduled refresh.
 
