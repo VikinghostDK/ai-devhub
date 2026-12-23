@@ -1,21 +1,22 @@
 // Review changes: the row under an answer that changed files, and the dialog with each file's diff and its
 // undo. The list is read when a conversation opens and when a run ends; a diff only when it is looked at.
-// File names and contents are text nodes only. The diff itself: /js/diff.js.
+// File names and contents are text nodes only. The file names, counts and the diff table: diffview.js.
 
-const KIND = {
-  added: { icon: 'add', label: 'Added', go: 'Remove file', ask: (p) => `Remove ${p}? This answer added it, so undoing deletes the file.` },
-  modified: { icon: 'edit', label: 'Modified', go: 'Revert file', ask: (p) => `Revert ${p}? Its contents go back to what they were before this answer.` },
-  deleted: { icon: 'minus', label: 'Deleted', go: 'Restore file', ask: (p) => `Restore ${p}? This answer deleted it, so undoing puts the file back.` },
+const { default: diffView, plural } = await import('./diffview.js' + new URL(import.meta.url).search);
+
+const UNDO = {
+  added: { go: 'Remove file', ask: (p) => `Remove ${p}? This answer added it, so undoing deletes the file.` },
+  modified: { go: 'Revert file', ask: (p) => `Revert ${p}? Its contents go back to what they were before this answer.` },
+  deleted: { go: 'Restore file', ask: (p) => `Restore ${p}? This answer deleted it, so undoing puts the file back.` },
 };
-const BATCH = 1500, UNFOLD = 400, LONG_LINE = 4000;
-const plural = (n, word) => n.toLocaleString('en-US') + ' ' + word + (n === 1 ? '' : 's');
 
 export default function changesView(ctx) {
   const { h, fill, icon } = ctx.dom;
   const { client } = ctx;
-  const { diffLines, foldRows, lineEndings, summarize } = ctx.diff;
+  const { summarize } = ctx.diff;
+  const { labelOf, counts, typeIcon, name, pathOf, note, contents } = diffView(ctx);
   const enc = encodeURIComponent;
-  const kindOf = (f) => KIND[f?.status] || KIND.modified;
+  const undoOf = (f) => UNDO[f?.status] || UNDO.modified;
 
   // ---- The list, per open conversation -----------------------------------------------------------------
   // scope is client.state.current itself: a new object for every opened conversation, also the same one
@@ -67,10 +68,6 @@ export default function changesView(ctx) {
   function key(id) {
     const r = reviewOf(id);
     return r ? JSON.stringify([summarize(r.files), r.partial]) : '';
-  }
-  function counts(f) {
-    return Number.isFinite(f.additions) && Number.isFinite(f.deletions) && h('span', { class: 'changeCounts' },
-      h('span', { class: 'added', text: '+' + f.additions }), h('span', { class: 'removed', text: '−' + f.deletions }));
   }
   function row(id) {
     const r = reviewOf(id);
@@ -215,22 +212,18 @@ export default function changesView(ctx) {
       r.partial && h('span', { class: 'changesWarn' }, icon('alert', 14), 'Some changes couldn’t be captured. This list may be incomplete.'));
   }
 
-  const nameParts = (path) => { const i = path.lastIndexOf('/'); return [path.slice(0, i + 1), path.slice(i + 1)]; };
   const stateOf = (f) => (f.restored ? h('span', { class: 'changeRestored', title: 'Restored' }, icon('check', 14), h('span', { class: 'visuallyHidden', text: 'Restored' })) : counts(f));
-  const typeIcon = (f) => h('span', { class: 'changeType', 'data-status': f.status, title: kindOf(f).label }, icon(kindOf(f).icon, 14), h('span', { class: 'visuallyHidden', text: kindOf(f).label }));
 
   function drawFiles() {
     const { files } = reviews.get(view.id);
     const had = list.contains(document.activeElement);
     view.buttons = new Map();
     fill(list, files.map((f) => {
-      const [dir, name] = nameParts(f.path);
-      const b = h('button', { type: 'button', title: f.path, onclick: () => choose(f.path) }, typeIcon(f),
-        h('span', { class: 'changeName' }, h('strong', { class: 'cut', text: name }), dir && h('small', { class: 'cut', text: dir.slice(0, -1) })), stateOf(f));
+      const b = h('button', { type: 'button', title: f.path, onclick: () => choose(f.path) }, typeIcon(f), name(f.path), stateOf(f));
       view.buttons.set(f.path, b);
       return h('li', {}, b);
     }));
-    fill(picker, files.map((f) => h('option', { value: f.path, text: `${f.path} · ${f.restored ? 'Restored' : kindOf(f).label}` })));
+    fill(picker, files.map((f) => h('option', { value: f.path, text: `${f.path} · ${f.restored ? 'Restored' : labelOf(f)}` })));
     picker.disabled = !files.length;
     markSelected();
     if (had) view.buttons.get(view.path)?.focus();
@@ -244,8 +237,7 @@ export default function changesView(ctx) {
   function drawDiff() {
     const f = fileOf(), d = view.detail;
     if (f) {
-      const [dir, name] = nameParts(f.path);
-      fill(fileHead, typeIcon(f), h('span', { class: 'changesPath' }, dir && h('span', { text: dir }), h('strong', { text: name })),
+      fill(fileHead, typeIcon(f), pathOf(f.path),
         f.member && h('span', { class: 'changesMember' }, icon('user', 13), f.member),
         f.restored ? h('span', { class: 'changeRestored' }, icon('check', 14), 'Restored') : counts(f));
     } else fill(fileHead);
@@ -254,57 +246,10 @@ export default function changesView(ctx) {
     if (view.shown?.length === shown.length && shown.every((x, i) => x === view.shown[i])) return;
     view.shown = shown;
     code.setAttribute('aria-busy', String(!d && view.loading));
-    fill(code, d ? contents(d, f) : view.path === null ? note('No file details were captured', 'The changes in this answer couldn’t be recorded.')
+    fill(code, d ? contents(d, f, code) : view.path === null ? note('No file details were captured', 'The changes in this answer couldn’t be recorded.')
       : view.error ? note('The file couldn’t be loaded', view.error, h('button', { type: 'button', class: 'secondary', text: 'Try again', onclick: () => loadDetail() }))
         : note('Loading changes…'));
     code.scrollTop = code.scrollLeft = 0;
-  }
-  const note = (head, text, action) => h('div', { class: 'changesState' }, h('strong', { text: head }), text && h('p', { text }), action);
-
-  function contents(d, f) {
-    if (f.binary) return note('Binary file', 'Its contents can’t be shown as text.');
-    if ((f.status !== 'added' && typeof d.before !== 'string') || (f.status !== 'deleted' && typeof d.after !== 'string')) {
-      return note('Contents not available', 'This file’s text wasn’t captured, for example because of its size.');
-    }
-    const before = d.before ?? '', after = d.after ?? '';
-    if (!before && !after) return note('Empty file', f.status === 'deleted' ? 'The deleted file had no contents.' : 'The file has no contents.');
-    if (before === after) return note('No text changes', 'The contents are the same before and after.');
-    const diff = diffLines(before, after);
-    if (!diff) return note('Too large to compare here', 'Open the file in Files to see its current contents.');
-    const was = lineEndings(before), is = lineEndings(after);
-    return [diff.simplified && h('p', { class: 'changesHint', text: 'Many lines changed, so removed and added lines are grouped together.' }),
-      was && is && was !== is && h('p', { class: 'changesHint', text: `Line endings changed from ${was.toUpperCase()} to ${is.toUpperCase()}.` }), table(foldRows(diff.rows))];
-  }
-
-  function line(r) {
-    let text = r.text.replace(/\r?\n$/, '');
-    const more = text.length - LONG_LINE;
-    if (more > 0) text = text.slice(0, LONG_LINE);
-    return h('tr', { class: r.type }, h('td', { class: 'num', text: r.a ?? '' }), h('td', { class: 'num', text: r.b ?? '' }),
-      h('td', { class: 'sign', text: r.type === 'add' ? '+' : r.type === 'del' ? '−' : '' }),
-      h('td', { class: 'line' }, text, more > 0 && h('i', { text: ` … ${plural(more, 'more character')}` }),
-        !r.text.endsWith('\n') && h('i', { text: ' No newline at end of file' })));
-  }
-  function table(items) {
-    const body = h('tbody');
-    /** A row with one button that puts more rows in its own place. */
-    function more(cls, text, next) {
-      const tr = h('tr', { class: cls }, h('td', { colspan: 4 }, h('button', { type: 'button', onclick: () => {
-        tr.replaceWith(...next());
-        code.focus({ preventScroll: true });
-      } }, icon('down', 13), text)));
-      return tr;
-    }
-    const fold = (rows) => more('fold', plural(rows.length, 'unchanged line'),
-      () => [...rows.slice(0, UNFOLD).map(line), ...(rows.length > UNFOLD ? [fold(rows.slice(UNFOLD))] : [])]);
-    const batch = (from) => {
-      const out = items.slice(from, from + BATCH).map((x) => (x.fold ? fold(x.fold) : line(x)));
-      const left = items.length - from - BATCH;
-      if (left > 0) out.push(more('fold', `Show more · ${plural(left, 'row')} left`, () => batch(from + BATCH)));
-      return out;
-    };
-    body.append(...batch(0));
-    return h('table', { 'aria-label': 'Line changes: old line, new line, change, text' }, body);
   }
 
   // ---- Undo -------------------------------------------------------------------------------------------
@@ -330,8 +275,8 @@ export default function changesView(ctx) {
     fill(problem, view.problem && [icon('alert', 16), h('span', { text: view.problem })]);
     if (view.asking) {
       view.stay = h('button', { type: 'button', class: 'secondary', 'aria-describedby': 'changesAsk', text: 'Cancel', onclick: () => ask(false) });
-      fill(foot, h('p', { id: 'changesAsk', text: kindOf(f).ask(view.path) }), view.stay,
-        h('button', { type: 'button', class: 'changesDanger', 'aria-describedby': 'changesAsk', text: kindOf(f).go, onclick: undo }));
+      fill(foot, h('p', { id: 'changesAsk', text: undoOf(f).ask(view.path) }), view.stay,
+        h('button', { type: 'button', class: 'changesDanger', 'aria-describedby': 'changesAsk', text: undoOf(f).go, onclick: undo }));
     } else {
       view.start = h('button', { type: 'button', class: 'secondary', disabled: !!why, 'aria-describedby': 'changesWhy', onclick: () => ask(true) }, icon('restore', 15), 'Undo file change');
       fill(foot, h('p', { id: 'changesWhy', text: why || 'Undo changes only this local file.' }), view.start);

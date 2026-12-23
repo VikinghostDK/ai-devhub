@@ -84,6 +84,7 @@ export default function filesView(ctx) {
   function navigate(path) {
     guard(async () => {
       clearPreview();
+      const before = inFiles() ? rootOf(cwd) : null;
       cwd = path || null;
       query.value = '';
       fm.clearSearch();
@@ -91,6 +92,8 @@ export default function filesView(ctx) {
       renderFiles();
       $('#fileSpace').scrollTop = 0;
       loadRoots();
+      void ctx.github.load();
+      if (gitProject() && (rootOf(cwd) !== before || !ctx.git.known(gitProject()))) void ctx.git.read(gitProject());
       if (cwd) { if (!fm.state.trash) fm.loadTrash(); await fm.open(cwd); } else await fm.loadTrash();
       renderFiles();
     });
@@ -100,13 +103,14 @@ export default function filesView(ctx) {
   let projectsKey = '';
   function renderProjects(force = false) {
     const own = roots.filter(isOwn), shared = roots.filter((r) => !isOwn(r));
-    const key = JSON.stringify([roots.map((r) => [r.path, r.label]), rootOf(cwd), (fm.state.trash || []).length, client.state.conversations.map((c) => [c.id, c.busy, c.project, !!c.projectDetached])]);
+    const key = JSON.stringify([roots.map((r) => [r.path, r.label]), rootOf(cwd), (fm.state.trash || []).length, client.state.conversations.map((c) => [c.id, c.busy, c.project, !!c.projectDetached]), !!ctx.github.state()]);
     if (key === projectsKey && !force) return;
     projectsKey = key;
     const item = (r) => h('button', { 'data-project': r.path, 'aria-current': String(rootOf(cwd) === r.path), title: labelOf(r) },
       isOwn(r) ? icon('folder') : folderMark(19), h('span', { class: 'cut', text: labelOf(r) }),
       h('small', { title: 'Conversations' }, writer(r.path) ? icon('lock', 14) : String(linked(r.path).length)));
-    fill(projects, button('project', 'New project', 'add', 'createProject'), h('h2', { text: 'Projects' }), shared.map(item),
+    fill(projects, button('project', 'New project', 'add', 'createProject'),
+      ctx.github.state() && button('clone', 'Clone from GitHub', 'download', 'cloneProject'), h('h2', { text: 'Projects' }), shared.map(item),
       own.length ? [h('h2', { text: 'Conversation folders' }), own.map(item)] : null,
       h('button', { class: 'trash', 'aria-current': String(trashMode()) }, icon('trash'), 'Trash', h('small', { text: fm.state.trash ? String(fm.state.trash.length) : '' })));
   }
@@ -114,6 +118,7 @@ export default function filesView(ctx) {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.do === 'project') guard(() => nameDialog('project'));
+    else if (b.dataset.do === 'clone') guard(() => ctx.github.clone());
     else navigate(b.dataset.project || null);
   };
   $('#linked').onclick = () => guard(() => {
@@ -130,11 +135,12 @@ export default function filesView(ctx) {
     });
   });
 
-  // Shared memory belongs to a project: not to Trash, nor to a conversation's own folder.
+  // Shared memory and Git belong to a project: not to Trash, nor to a conversation's own folder.
   const memoryProject = () => (cwd && cwd.startsWith('projects/') ? cwd.split('/')[1] : null);
   const memoryButton = h('button', { type: 'button', id: 'filesMemory', class: 'plain', hidden: true, 'aria-haspopup': 'dialog',
     onclick: () => ctx.memoryView.open(memoryProject(), memoryButton) }, icon('memory', 16), h('span', { class: 'wide', text: 'Memory' }));
-  $('#linked').before(memoryButton);
+  const gitProject = memoryProject;
+  $('#linked').before(memoryButton, ctx.git.button('filesGit', 'plain', () => (inFiles() ? gitProject() : null)));
 
   // ---- The folder ----------------------------------------------------------------------------------
   function renderFiles() {
@@ -149,6 +155,7 @@ export default function filesView(ctx) {
     memoryButton.hidden = !memoryProject();
     memoryButton.title = memoryProject() ? 'Memory for ' + memoryProject() : '';
     memoryButton.setAttribute('aria-label', memoryButton.title);
+    ctx.git.draw();
     fill($('#linked'), icon('chat', 16), String(count), h('span', { class: 'wide', text: 'conversation' + (count === 1 ? '' : 's') }));
     $('#browserPane').hidden = !!opened;
     $('#inspect').hidden = !opened;
@@ -600,5 +607,5 @@ export default function filesView(ctx) {
     guard(() => { clearPreview(); renderFiles(); ctx.toggleDrawer(false); query.focus(); query.select(); });
   }
 
-  return { navigate, guard, leave, draw, focusSearch, upload: (files) => upload(files) };
+  return { navigate, guard, leave, draw, loadRoots, focusSearch, upload: (files) => upload(files) };
 }

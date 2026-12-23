@@ -42,7 +42,8 @@ export default function connections(ctx, providers, names) {
           h('strong', { class: 'row' }, mark(i), name(id)),
           note(pending(id) ? 'Sign-in in progress' : p?.signedIn ? 'Signed in' : 'Signed out'),
           p?.detail && note(p.detail)), action);
-      })
+      }),
+      ctx.github.slot(list)
     ]);
   }
   function disconnect(id) {
