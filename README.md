@@ -182,13 +182,27 @@ Start a conversation with **New conversation**. Choose the mode and the AIs:
 Open **Models & updates** in the participant picker to check the available models. **Check again**
 refreshes the lists and keeps your model selections. The vendor programs update separately overnight.
 
-You can stop an answer at any time. Conversations can be archived, renamed and searched.
+You can stop an answer at any time, or [write while an AI works](#writing-while-an-ai-works). Conversations can be
+archived, renamed and searched.
 
 **Approvals.** When an AI wants to run a command or change a file, the request waits for your answer. The request
 shows everything that will happen, word for word. Approve it or refuse it.
 
 **Bypass.** The **Bypass** switch in the header lets an AI do what its box allows without asking. It is off for
 every new conversation. Read [Security](#security) before you turn it on. Bypass does not widen the box.
+
+### Writing while an AI works
+
+The message box stays open while an answer runs:
+
+- **Enter** or the Send button waits for the next break. Claude and ChatGPT read the message inside the running answer,
+  and it appears there at the place where it was read. Gemini cannot take messages in, so yours is sent when it has
+  finished. The same goes for Compare, several AIs taking turns, image requests, `/skill-name` and `@name`.
+- **Ctrl+Enter** (Cmd+Enter on a Mac) or **Send now** interrupts. The answer stops, keeps what it has, and your message
+  starts a new one.
+
+Messages that wait are listed above the box, where you can send, edit or remove them. Up to 10 can wait. After Stop, an
+error, a plan limit, a sign-out or a restart nothing is sent by itself: the list says **Not sent**, and you decide.
 
 ## Team mode
 

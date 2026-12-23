@@ -119,6 +119,32 @@ linked into `/usr/local/bin`.
 6. **Approvals return.** The browser posts the owner's answer to `POST /api/<tab>/approvals/<id>`, and the runner passes it
    to the waiting turn.
 
+### Messages written while an answer runs
+
+The browser sends these with `when: "break"` or `when: "now"`; without `when`, a busy conversation answers 409. The
+runner stores each one in the table `waiting` first, and it leaves that table in the same transaction that makes it a
+message of the conversation. So it is delivered once, or it is still in the list.
+
+| State | Meaning |
+| --- | --- |
+| `waiting` | It goes at the next break, or as the next message. |
+| `handed` | The running program was given it (`TurnHandle.say`), and has not said yet that it was read. Stored before the hand-over. |
+| `held` | Not sent. Only the owner sends it, edits it or removes it. |
+
+- **Inside the answer.** Only when one AI holds the main turn and nobody answers after it. Claude Code gets another user
+  line and repeats it when it reads it (`--replay-user-messages`). Codex gets `turn/steer` as soon as its current text is
+  complete, because steering cuts off text that is being written. The adapter then reports `said`, and the message is
+  stored with `into`: the answer it stands in and the offset in its text. When the program did not take it, the adapter
+  reports `unsaid` and the message waits on. Antigravity has no way to do this.
+- **As the next message.** When a run ends well, the first waiting message starts the next one. After a stop, a failure,
+  a limit, a sign-out or a restart, all of them become `held`.
+- **Send now** stops the run and starts the chosen message; the others keep waiting behind it.
+- **Uncertain.** When a run ends with a message still `handed`, nobody knows if it was read. It becomes `held`, says so,
+  and is not sent again by itself.
+
+The whole list goes to the browser as the live event `waiting`. Files of a waiting message are reserved for it. Other AIs
+see a message that was read inside an answer in their history, marked as said while that answer was being written.
+
 A conversation's snapshot (`GET /api/<tab>/conversations/<id>`) and its event stream are read together, so the page never
 misses a change.
 
