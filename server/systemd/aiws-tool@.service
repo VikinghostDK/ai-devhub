@@ -1,0 +1,11 @@
+# Installs or updates one tool: programs, blender, craft or documents. See server/bin/aiws-tool.
+[Unit]
+Description=AI DevHub: install or update a tool (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+TimeoutStartSec=4h
+ExecStart=/opt/aiws/server/bin/aiws-tool %i

@@ -81,7 +81,9 @@ install -d -o "ai-$L" -g "ai-$L" -m 0700 "$h" "$h/data" "$h/work/c1" "$h/.claude
 as "ai-$L" sqlite3 "$h/data/runner.sqlite" "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES ('kept');" >/dev/null
 as "ai-$L" bash -c "echo hello > '$h/work/c1/note.txt'; echo do-not-copy > '$h/.claude/.credentials.json'"
 dest=$(mktemp -d)
-AIWS_HOME_ROOT=$root AIWS_BACKUP_DIR=$dest AIWS_REMOVED=$root/none /opt/aiws/server/bin/aiws-backup >/dev/null
+# (The other tabs have no home here, so this day is marked as not complete; its status file is a scratch one too.)
+install -d -m 0755 "$root/var"
+AIWS_HOME_ROOT=$root AIWS_BACKUP_DIR=$dest AIWS_VAR=$root/var /opt/aiws/server/bin/aiws-backup >/dev/null 2>&1
 day=$(ls "$dest")
 check "the database is dumped" bash -c "zcat '$dest/$day/$L/data/runner.sqlite.sql.gz' | grep -q kept"
 check "conversation files are kept" bash -c "tar -tzf '$dest/$day/$L/work.tar.gz' | grep -q work/c1/note.txt"
@@ -189,6 +191,10 @@ check "the nightly CLI update is on" systemctl is-enabled -q aiws-cli-update.tim
 check "own loopback and abstract sockets per tab, filtered way out (netns-proof.sh)" bash "$(dirname "$0")/netns-proof.sh" "$(dirname "$0")/.."
 check "a close the firewall did not do is never reported as done (allowd-test.sh)" bash "$(dirname "$0")/allowd-test.sh" "$(dirname "$0")/.."
 check "projects are backed up and come back with a restore (backup-test.sh)" bash "$(dirname "$0")/backup-test.sh" "$(dirname "$0")/.."
+check "a tab and the site are put back, and a failed restore is undone (restore-test.sh)" bash "$(dirname "$0")/restore-test.sh" "$(dirname "$0")/.."
+check "the encrypted copy on another machine, there and back (offsite-test.sh)" bash "$(dirname "$0")/offsite-test.sh" "$(dirname "$0")/.."
+check "an upgrade that fails is undone (upgrade-test.sh)" bash "$(dirname "$0")/upgrade-test.sh" "$(dirname "$0")/.."
+check "aiws-tool's results and status (tool-test.sh)" bash "$(dirname "$0")/tool-test.sh" "$(dirname "$0")/.."
 check "the updater's accounts: aiws-cliupd only DNS and the internet, aiws-clicheck nothing" bash "$(dirname "$0")/updater-users-test.sh" "$(dirname "$0")/.."
 check "no allow entry can bridge two tabs (bridge-test.sh)" bash "$(dirname "$0")/bridge-test.sh"
 check "tabs added and removed at run time (tabs-test.sh)" bash "$(dirname "$0")/tabs-test.sh" "$(dirname "$0")/.."

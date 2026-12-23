@@ -1,0 +1,19 @@
+# Debian packages: the image, OCR and document tools for AI turns, one per line. Used by install.sh and aiws-tool documents.
+python3
+python-is-python3
+python3-pil
+python3-numpy
+python3-openpyxl
+python3-docx
+python3-pypdf
+python3-requests
+python3-bs4
+python3-yaml
+tesseract-ocr
+tesseract-ocr-eng
+tesseract-ocr-dan
+poppler-utils
+imagemagick
+file
+ripgrep
+unzip

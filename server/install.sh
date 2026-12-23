@@ -77,6 +77,8 @@ runner_changed=no; [ "$runner_before" = "$(tree_hash "$OPT/runner")" ] || runner
 chmod 0755 "$OPT"/server/bin/ai-login "$OPT"/server/bin/ai-login-all "$OPT"/server/bin/aiws-allow "$OPT"/server/bin/aiws-tabd \
   "$OPT"/server/bin/aiws-tabs-setup "$OPT"/server/bin/aiws-firewall "$OPT"/server/bin/aiws-netns "$OPT"/server/bin/aiws-backup \
   "$OPT"/server/bin/aiws-recheck "$OPT"/server/bin/sandbox-check
+for c in aiws-backup aiws-restore aiws-offsite aiws-offsite-receive aiws-upgrade aiws-tool; do chmod 0755 "$OPT/server/bin/$c"; done
+for c in aiws-backup aiws-restore aiws-offsite aiws-upgrade aiws-tool; do ln -sfn "$OPT/server/bin/$c" "/usr/local/sbin/$c"; done
 ln -sfn "$OPT/server/bin/ai-login" /usr/local/sbin/ai-login
 ln -sfn "$OPT/server/bin/ai-login-all" /usr/local/sbin/ai-login-all
 ln -sfn "$OPT/server/bin/aiws-allow" /usr/local/sbin/aiws-allow
@@ -152,13 +154,13 @@ step "packages"
 apt-get update -qq
 apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-sqlite3 php8.4-curl php8.4-mbstring \
   sqlite3 bubblewrap nftables curl ca-certificates dbus-user-session gnome-keyring libsecret-tools \
-  zip openssh-client rsync git dbus-daemon procps perl jq gnupg iproute2 conntrack >/dev/null
+  zip openssh-client rsync git dbus-daemon procps perl jq gnupg iproute2 conntrack age >/dev/null
 step "image, OCR and document tools for AI turns"
 # The sandbox mounts /usr read-only. Debian manages these dependencies for every vendor and tab.
-apt-get install -y -qq --no-install-recommends \
-  python3 python-is-python3 python3-pil python3-numpy python3-openpyxl python3-docx python3-pypdf \
-  python3-requests python3-bs4 python3-yaml tesseract-ocr tesseract-ocr-eng tesseract-ocr-dan \
-  poppler-utils imagemagick file ripgrep unzip >/dev/null
+# The list is a file, because `aiws-tool documents` installs the same.
+mapfile -t doc_tools < <(grep -v '^#' "$SRC/server/lib/document-tools.txt")
+[ ${#doc_tools[@]} -gt 0 ]
+apt-get install -y -qq --no-install-recommends "${doc_tools[@]}" >/dev/null
 [ "$MODE" = certbot ] && apt-get install -y -qq certbot >/dev/null
 # Node 24 (the runner, npm for the updater). The vendor programs themselves come later, through
 # server/update-cli.sh, once the firewall holds the updater's accounts.

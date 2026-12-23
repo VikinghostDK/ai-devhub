@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# aiws-tool ID: installs or updates one of the tools (root; aiws-tool@<id>.service runs it for the page).
+#   programs   the vendor programs: update-cli.sh update
+#   blender    Blender, as install.sh --with-blender does
+#   craft      the Craft apps, as install.sh --with-craft does, and their nightly update
+#   documents  the image, OCR and document tools from apt (lib/document-tools.txt, which install.sh uses too)
+# Blender and Craft are then written down in /etc/aiws/install.conf, so later runs of install.sh keep them.
+# What the page shows: /var/lib/aiws/tool-status.json: {"<id>": {running, ok, at, message}}.
+set -uo pipefail
+SRV=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+. "$SRV/bin/aiws-backup-lib.sh"
+umask 022; unset LC_ALL   # what is installed here is for others to read
+STATUS=$VAR/tool-status.json
+id=${1:-}
+case "$id" in programs|blender|craft|documents) [ $# -eq 1 ] ;; *) false ;; esac || { echo "usage: aiws-tool programs|blender|craft|documents" >&2; exit 2; }
+need_root
+take_lock "aiws-tool-$id" || { echo "aiws-tool: $id is being worked on already" >&2; exit 1; }
+
+status() { # running ok message
+  local fd old
+  exec {fd}>"$LOCKS/aiws-tool-status.lock" && flock -w 30 "$fd" || return 1
+  old=$(get_json "$STATUS" 'objects'); [ "$old" != null ] || old='{}'
+  put_json "$STATUS" "$(jq -c --arg id "$id" --argjson r "$1" --argjson ok "$2" --arg at "$(now)" --arg m "$3" '.[$id] = {running: $r, ok: $ok, at: $at, message: $m}' <<<"$old")"
+  exec {fd}>&-
+}
+finished=no
+trap '[ "$finished" = yes ] || status false false "It was interrupted."' EXIT
+trap 'exit 130' INT TERM HUP
+end() { finished=yes; status false "$1" "$2"; echo "aiws-tool: $id: $2"; [ "$1" = true ]; exit; }
+remember() { # KEY: yes in install.conf, as the installer's option would write it
+  local f="$AIWS_ETC/install.conf"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  { grep -v "^$1=" "$f"; echo "$1=yes"; } > "$f.new" && chmod 0644 "$f.new" && mv -fT "$f.new" "$f"
+}
+# bad_ones FILE FILTER: the names in a status file of ours that this run touched and that did not work out.
+bad_ones() { jq -r --arg s "$began" "[to_entries[] | select(.value.at >= \$s and ($2)) | .key] | join(\", \")" "$1" 2>/dev/null; }
+began=$(now)
+status true null "Working on it."
+case "$id" in
+  programs)
+    bash "$SRV/update-cli.sh" update </dev/null || end false "The update could not run."
+    f=${AICLI_STATUS:-$VAR/cli-status.json}
+    [ "$(jq -r --arg s "$began" '[.[] | select(.at >= $s)] | length' "$f" 2>/dev/null)" -gt 0 ] 2>/dev/null || end false "Another update is running; try again later."
+    bad=$(bad_ones "$f" '.value.result == "failed" or .value.result == "kept"') || end false "The result could not be read."
+    [ -z "$bad" ] || end false "Not updated: $bad. The version from before stays."
+    end true "The programs are up to date." ;;
+  blender)
+    bash "$SRV/blender/install-blender.sh" </dev/null || end false "Blender could not be installed."
+    remember BLENDER || end false "Blender is installed, but the choice could not be saved."
+    end true "Blender is installed." ;;
+  craft)
+    bash "$SRV/craft/update-craft.sh" update </dev/null || end false "The Craft apps could not be installed."
+    f=${CRAFT_STATUS:-$VAR/craft-status.json}
+    [ "$(jq -r '[.[] | select((.version // "") != "")] | length' "$f" 2>/dev/null)" -gt 0 ] 2>/dev/null || end false "None of the Craft apps could be installed."
+    remember CRAFT && $SYSTEMCTL enable -q --now aiws-craft-update.timer || end false "The Craft apps are installed, but the choice could not be saved."
+    bad=$(bad_ones "$f" '.value.state == "kept"') || end false "The result could not be read."
+    [ -z "$bad" ] || end false "Not installed or updated: $bad."
+    end true "The Craft apps are up to date." ;;
+  documents)
+    mapfile -t pkgs < <(grep -v '^#' "$SRV/lib/document-tools.txt")
+    [ ${#pkgs[@]} -gt 0 ] || end false "The list of tools is missing."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o DPkg::Lock::Timeout=300 update -qq </dev/null || end false "The package lists could not be fetched."
+    apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends "${pkgs[@]}" </dev/null >/dev/null || end false "The document tools could not be installed."
+    end true "The document tools are installed." ;;
+esac
