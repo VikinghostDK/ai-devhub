@@ -19,6 +19,18 @@
 //   {{assignnw:TO:TASK}} the same without waiting; the results come at the end, each as "[follow-up TO: result]"
 //   {{assigntwo:A:B:TASK}} two waiting assignments at the same moment (as parallel tool calls), then "[assigned A: …][assigned B: …]"
 //                        In TASK, <<name:arg>> are the member's own directives (they become {{name:arg}} for it).
+//   {{assign_review:TO:REVIEWER:TASK}}  assign with a reviewer, and wait; says "[assigned TO: result]"
+//   {{assign_plan:ITEM;;ITEM}}  a whole plan; says "[plan: result]" (or "[plan: failed: why]"). An ITEM is
+//                        KEY@MEMBER<KEY,KEY!REVIEWER#TITLE=TASK   (<after, !reviewer and #title may be left out, in this order)
+//                        KEY~N or KEY~TASKID                      go on with the Nth open task the lead was told of, or with that task id
+//   {{continue:N}}       assign with the task_id of the Nth open task the lead was told of (or continue:TASKID)
+//   {{continue_all}}     assign_plan with every open task it was told of
+//   {{verdict:approved}} {{verdict:changes}}  a reviewer's last line, "VERDICT: APPROVED" or "VERDICT: CHANGES NEEDED"
+//                        In a TASK a directive may say when it runs: <<first|…>> only the first time, <<again|…>> when the
+//                        task was cut off and goes on, <<return|…>> (or return1, return2) when a reviewer sent it back,
+//                        <<review|…>> (or review1, review2, review3) for the reviewer, who runs no others.
+//                        Example: {{assign_plan:a@coder!reviewer=Page <<file:a.txt>><<review1|verdict:changes>><<review2|verdict:approved>>;;b@writer<a=Text}}
+//   {{resume|…}}        only in an answer that resumes the work this message began; without any, a resumed lead does {{continue_all}}
 //   {{req}}             answer with the TurnRequest's servers, instructions, prompt and writable, as JSON
 //   {{limits}}          emit one limit window
 //   {{flood:N}}         N text deltas of 1,000 characters, as fast as possible
@@ -30,7 +42,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  Adapter, LimitWindow, ProviderId, ProviderStatus, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
+  Adapter, LimitWindow, PlanItem, ProviderId, ProviderStatus, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
 } from './contract.ts';
 
 export interface FakeAdapter extends Adapter {
@@ -55,18 +67,61 @@ export const TINY_PNG = Buffer.from(
 
 interface Directive { name: string; arg: string }
 
+// The lines quoted right after a marker ("this is what to do:)").
+function quotedAfter(prompt: string, at: number): string {
+  const lines = prompt.slice(prompt.indexOf('\n', at) + 1).split('\n');
+  const end = lines.findIndex((l) => !l.startsWith('>'));
+  return (end < 0 ? lines : lines.slice(0, end)).map((l) => l.replace(/^> ?/, '')).join('\n');
+}
+
+const RESUMED = 'asks you to go on with the work above.';
+
 export function parseDirectives(prompt: string, id: ProviderId): Directive[] {
-  // A team member's assignment: only its task counts, with <<...>> as its own directives.
+  // A team member's assignment or review: only the task counts, with <<...>> as its own directives.
   const task = prompt.lastIndexOf('this is what to do:)');
+  const review = prompt.lastIndexOf('this is what to review, round ');
   const at = prompt.lastIndexOf('[User]:');
-  const scope = task >= 0 ? prompt.slice(task).replace(/<</g, '{{').replace(/>>/g, '}}') : at >= 0 ? prompt.slice(at) : prompt;
+  const work = Math.max(task, review);
+  const scope = work >= 0 ? quotedAfter(prompt, work).replace(/<</g, '{{').replace(/>>/g, '}}') : at >= 0 ? prompt.slice(at) : prompt;
+  const rest = work >= 0 ? prompt.slice(work) : '';
+  const round = review >= 0 && review === work ? Number(/round (\d+)/.exec(rest)?.[1]) : 0;
+  const returned = Number(/^\(You have worked on this, and .* asks for changes: return (\d+) of/m.exec(rest)?.[1] ?? 0);
+  const again = /^\((?:Another member began this task|This task was begun before) and was cut off/m.test(rest);
+  const resumed = work < 0 && prompt.includes(RESUMED);
+  const runs = (when: string | undefined, n: string): boolean => {
+    if (round) return when === 'review' && (!n || Number(n) === round);
+    if (resumed !== (when === 'resume')) return false;
+    switch (when) {
+      case undefined: case 'resume': return true;
+      case 'first': return !again && !returned;
+      case 'again': return again;
+      case 'return': return returned > 0 && (!n || Number(n) === returned);
+      default: return when === id;
+    }
+  };
   const out: Directive[] = [];
-  for (const m of scope.matchAll(/\{\{(?:(claude|chatgpt|gemini)\|)?([a-z_]+)(?::([^}]*))?\}\}/g)) {
-    if (m[1] && m[1] !== id) continue;
-    out.push({ name: m[2], arg: m[3] ?? '' });
+  for (const m of scope.matchAll(/\{\{(?:([a-z]+)(\d*)\|)?([a-z_]+)(?::([^}]*))?\}\}/g)) {
+    if (runs(m[1], m[2] ?? '')) out.push({ name: m[3], arg: m[4] ?? '' });
   }
   return out;
 }
+
+// KEY@MEMBER<KEY,KEY!REVIEWER#TITLE=TASK, or KEY~N
+function parsePlan(arg: string, taskId: (x: string) => string): PlanItem[] {
+  return arg.split(';;').map((item) => {
+    const eq = item.indexOf('=');
+    const m = /^\s*([^@~<!#]*)(?:@([^~<!#]*))?(?:~([^<!#]*))?(?:<([^!#]*))?(?:!([^#]*))?(?:#(.*))?$/.exec(eq < 0 ? item : item.slice(0, eq));
+    const [, key = '', member, cont, after, reviewer, title] = m ?? [];
+    return {
+      key: key.trim(), ...(member ? { member: member.trim() } : {}), ...(eq >= 0 ? { task: item.slice(eq + 1) } : {}), ...(title ? { title } : {}),
+      ...(after !== undefined ? { after: after.split(',').map((x) => x.trim()).filter(Boolean) } : {}),
+      ...(reviewer ? { reviewer: reviewer.trim() } : {}), ...(cont ? { task_id: taskId(cont.trim()) } : {}),
+    };
+  });
+}
+const openTasks = (text: string): string[] => [...text.matchAll(/^To continue it: task_id "([^"]+)"/gm)].map((m) => m[1]);
+// What a lead's message said to do when its work is resumed, by session.
+const resumeScripts = new Map<string, Directive[]>();
 
 let counter = 0;
 
@@ -100,7 +155,13 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
     },
     run(req: TurnRequest, emit: (e: TurnEvent) => void): TurnHandle {
       adapter.requests.push(req);
-      const directives = parseDirectives(req.prompt, id);
+      let directives = parseDirectives(req.prompt, id);
+      const resumed = !!req.team?.lead && req.prompt.includes(RESUMED);
+      if (resumed && !directives.length) {
+        directives = resumeScripts.get(req.nativeSessionId ?? '') ?? [{ name: 'continue_all', arg: '' }];
+      }
+      let open = openTasks(req.prompt);      // task ids the lead was last told of
+      const taskId = (x: string) => (/^\d+$/.test(x) ? open[Number(x) - 1] ?? x : x);
       if (directives.some((d) => d.name === 'throw')) throw new Error('fake adapter refused to start');
       let stopped = false;
       // Like the real adapters: bypass is copied at the start and only setBypass() changes it; in bypass
@@ -125,6 +186,19 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
           return { status: 'session_lost', message: 'fake session is gone' };
         }
         emit({ type: 'session', nativeSessionId: sessionId });
+        if (req.team?.lead && !resumed) {
+          const later = parseDirectives(`${req.prompt}\n${RESUMED}`, id);
+          if (later.length) resumeScripts.set(sessionId, later); else resumeScripts.delete(sessionId);
+        }
+        // An assignment that is waited for: its answer, or null when the turn was stopped.
+        const waitFor = async (e: (qid: string) => TurnEvent): Promise<string | null> => {
+          const qid = `assign-${++counter}`;
+          const got = new Promise<{ text: string; failed: boolean }>((resolve) => asks.set(qid, resolve));
+          emit(e(qid));
+          const a = await Promise.race([got, forever().then(() => null)]);
+          if (a && openTasks(a.text).length) open = openTasks(a.text);
+          return a && `${a.failed ? 'failed: ' : ''}${a.text}`;
+        };
         let chunk = 4;
         let spoke = false;
         for (const d of directives) {
@@ -193,6 +267,23 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
               if (all) { emit({ type: 'text', delta: all.join('') }); spoke = true; }
               break;
             }
+            case 'assign_review':
+            case 'continue': {
+              const [to, reviewer, ...text] = d.arg.split(':');
+              const a = await waitFor((qid) => (d.name === 'continue' ? { type: 'assign', id: qid, to: '', task: '', wait: true, taskId: taskId(d.arg) }
+                : { type: 'assign', id: qid, to, task: text.join(':') || 'do it', wait: true, reviewer }));
+              if (a !== null) { emit({ type: 'text', delta: `[${d.name === 'continue' ? 'continued' : `assigned ${to}`}: ${a}]` }); spoke = true; }
+              break;
+            }
+            case 'assign_plan':
+            case 'continue_all': {
+              const tasks = d.name === 'assign_plan' ? parsePlan(d.arg, taskId) : open.map((task_id, i) => ({ key: `t${i + 1}`, task_id }));
+              if (!tasks.length) break;
+              const a = await waitFor((qid) => ({ type: 'assign_plan', id: qid, tasks }));
+              if (a !== null) { emit({ type: 'text', delta: `[plan: ${a}]` }); spoke = true; }
+              break;
+            }
+            case 'verdict': emit({ type: 'text', delta: `\nVERDICT: ${d.arg === 'approved' ? 'APPROVED' : 'CHANGES NEEDED'}` }); spoke = true; break;
             case 'approval': {
               const aid = `appr-${++counter}`;
               if (bypass) {

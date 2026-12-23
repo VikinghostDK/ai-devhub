@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { createFs } from './mock-fs.mjs';
 import { createExtra } from './mock-extra.mjs';
 import { createGit } from './mock-git.mjs';
+import { createTeam } from './mock-team.mjs';
 
 const [socket, category, logFile] = process.argv.slice(2);
 const files_ = createFs(process.env.MOCK_FS_ROOT);
@@ -52,6 +53,7 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(s) });
   res.end(s);
 }
+const team = createTeam({ emit, message, id });
 const fail = (res, status, code, message) => json(res, status, { error: { code, message } });
 function readJson(req) {
   return new Promise((resolve) => {
@@ -79,7 +81,7 @@ function confirmFails(names, confirm) {
 function newConversation(body) {
   const c = { id: id('c'), title: body.title || 'New conversation', mode: body.mode || 'solo', rounds: 1,
     participants: body.participants || [{ provider: 'claude', model: 'opus-5.5', effort: 'high' }],
-    archived: false, createdAt: now(), updatedAt: now(), busy: false, project: body.project ?? null, bypass: !!body.bypass, servers: body.servers || [] };
+    archived: false, createdAt: now(), updatedAt: now(), busy: false, project: body.project ?? null, bypass: !!body.bypass, servers: body.servers || [], members: team.members(body, teams, roles) };
   conversations.set(c.id, { conv: c, messages: [], approvals: [] });
   return c;
 }
@@ -285,13 +287,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, newConversation(body));
     }
   }
+  const strip = (m) => { const { finish, asked, ...rest } = m; return rest; };
   const e = p[0] === 'conversations' ? conversations.get(p[1]) : null;
   if (p[0] === 'conversations' && !e) return fail(res, 404, 'not_found', 'No such conversation.');
   switch (route) {
     case 'GET /conversations/:': {
-      const strip = (m) => { const { finish, asked, ...rest } = m; return rest; };
       const approvals = e.approvals.map(({ resume, ...a }) => a);
-      return json(res, 200, { conversation: e.conv, messages: e.messages.map(strip), approvals, cursor: seq });
+      return json(res, 200, { conversation: e.conv, messages: e.messages.map(strip), approvals, cursor: seq, team: team.state(e) });
     }
     case 'PATCH /conversations/:': {
       const after = body.bypass ?? e.conv.bypass;
@@ -313,12 +315,16 @@ const server = http.createServer(async (req, res) => {
       u.files = (body.files || []).map((fid) => files.get(fid)?.ref).filter(Boolean);
       e.messages.push(u);
       emit(e.conv.id, 'message', u);
-      runTurn(e, u.text, body.image || null);
+      if (!team.start(e, u.text)) runTurn(e, u.text, body.image || null);
       return json(res, 202, { message: u });
     }
     case 'POST /conversations/:/stop':
       for (const m of e.messages) if (m.status === 'running') m.finish('stopped');
       return json(res, 202, {});
+    case 'POST /conversations/:/resume': {
+      const r = team.resume(e, body);
+      return r.error ? fail(res, r.status, r.error, r.text) : json(res, 202, strip(r.message));
+    }
     // One answer "m1" with one changed file; an undo needs its token and works once.
     case 'GET /conversations/:/changes':
     case 'GET /conversations/:/changes/:':

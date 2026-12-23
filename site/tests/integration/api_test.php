@@ -120,6 +120,51 @@ test('review changes: list, one file, undo with the CSRF token, a stale undo pas
     eq([409, 'stale'], [$r['status'], json_decode($r['body'], true)['error']['code']]);
 });
 
+test('team tasks: snapshot, events and resume pass through; resume needs the CSRF token', function () {
+    if (!mock_only('scripted plans')) return;
+    $b = signed_in();
+    $csrf = $b->csrf();
+    $member = fn(string $role, string $provider) => ['role' => $role, 'provider' => $provider, 'model' => 'x'];
+    $conv = json_decode($b->write('POST', '/api/personal/conversations', ['title' => 'Team', 'mode' => 'team', 'members' => [
+        $member('lead', 'claude'), $member('coder', 'chatgpt'), $member('writer', 'claude'), $member('reviewer', 'gemini'), $member('researcher', 'claude')]], $csrf)['body'], true);
+    $url = "/api/personal/conversations/{$conv['id']}";
+    $snap = fn() => json_decode($b->get($url)['body'], true);
+    $idle = function () use ($snap) {
+        for ($i = 0; $i < 100; $i++) { $s = $snap(); if (!$s['conversation']['busy']) return $s; usleep(30000); }
+        throw new RuntimeException('still busy');
+    };
+    eq(['tasks' => [], 'resume' => null], $snap()['team']);
+    eq(202, $b->write('POST', "$url/messages", ['text' => 'plan-limit'], $csrf)['status']);
+    $s = $idle();
+    eq(['done', 'limit', 'blocked', 'failed'], array_column($s['team']['tasks'], 'state'));
+    eq([3, null], [$s['team']['resume']['open'], $s['team']['resume']['reason']]);
+    $body = ['group' => $s['team']['resume']['group']];
+    $before = count(h_runner_log('personal'));
+    eq(403, $b->request('POST', "$url/resume", ['body' => json_encode($body), 'headers' => ['Content-Type: application/json']])['status']);
+    eq($before, count(h_runner_log('personal')), 'without the token the runner hears nothing');
+    eq(405, $b->get("$url/resume")['status']);
+    $task = $s['team']['tasks'][1];
+    $members = array_column($s['conversation']['members'], 'id', 'role');
+    $r = $b->write('POST', "$url/resume", $body + ['members' => [$task['id'] => $members['reviewer']]], $csrf);
+    eq([400, 'bad_member'], [$r['status'], json_decode($r['body'], true)['error']['code']]);
+    $r = $b->write('POST', "$url/resume", $body + ['members' => [$task['id'] => $members['writer']]], $csrf);
+    $m = json_decode($r['body'], true);
+    eq([202, 'answer', $body['group']], [$r['status'], $m['part'], $m['group']]);
+    $log = h_runner_log('personal');
+    eq([$task['id'] => $members['writer']], end($log)['body']['members']);
+    $s = $idle();
+    eq([['done', 'done', 'done', 'done'], null], [array_column($s['team']['tasks'], 'state'), $s['team']['resume']]);
+    $r = $b->write('POST', "$url/resume", $body, $csrf);
+    eq([409, 'stale'], [$r['status'], json_decode($r['body'], true)['error']['code']]);
+    foreach (['plan-ok' => [0, null], 'plan-lead' => [3, true]] as $text => [$open, $reason]) {
+        $b->write('POST', "$url/messages", ['text' => $text], $csrf);
+        $s = $idle();
+        eq([$open, $reason !== null], [$s['team']['resume']['open'] ?? 0, isset($s['team']['resume']['reason'])]);
+    }
+    $r = $b->write('POST', "$url/resume", ['group' => $s['team']['resume']['group']], $csrf);
+    eq([409, 'cannot_resume'], [$r['status'], json_decode($r['body'], true)['error']['code']]);
+});
+
 test('the runner never sees cookies or the CSRF token', function () {
     if (!mock_only('headers the runner received')) return;
     $b = signed_in();

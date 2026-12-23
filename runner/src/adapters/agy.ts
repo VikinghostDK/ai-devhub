@@ -98,9 +98,8 @@ const isObjLike = (x: unknown): x is Record<string, unknown> => typeof x === 'ob
 
 // agy names an MCP tool mcp_<server>_<tool>; no server of a person may start with "aiws" (mcp-turn.ts).
 export const AGY_COLLEAGUE_SLICE_S = 160;
-const COLLEAGUE_AGY = `mcp_${COLLEAGUE_SERVER}_${COLLEAGUE_TOOL_NAME}`;
-const ASSIGN_AGY = `mcp_${COLLEAGUE_SERVER}_assign`;
-const isColleague = (t: any) => [COLLEAGUE_AGY, ASSIGN_AGY].includes(t?.name) || [`Run ${COLLEAGUE_AGY}`, `Run ${ASSIGN_AGY}`].includes(t?.title);
+const OWN_AGY = [COLLEAGUE_TOOL_NAME, 'assign', 'assign_plan'].map(t => `mcp_${COLLEAGUE_SERVER}_${t}`);
+const isColleague = (t: any) => OWN_AGY.includes(t?.name) || OWN_AGY.some(n => t?.title === `Run ${n}`);
 
 export function createAgyAdapter(deps: AgyDeps): Adapter {
   const gemini = () => stateFolder(deps, '.gemini');

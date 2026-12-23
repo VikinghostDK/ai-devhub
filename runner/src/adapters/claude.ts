@@ -24,6 +24,8 @@ export const GATE_SERVER = 'aiws_gate';
 export const GATE_TOOL = `mcp__${GATE_SERVER}__approve`;
 export const COLLEAGUE_TOOL = 'mcp__aiws_colleague__ask_colleague';
 export const ASSIGN_TOOL = 'mcp__aiws_colleague__assign';
+export const PLAN_TOOL = 'mcp__aiws_colleague__assign_plan';
+const OWN_TOOLS = new Set([COLLEAGUE_TOOL, ASSIGN_TOOL, PLAN_TOOL]);
 const GATE_SCRIPT = fileURLToPath(new URL('../gate-mcp.ts', import.meta.url));
 const IN_BOX = { gateScript: '/run/aiws/gate-mcp.ts', gateSocket: '/run/aiws/gate.sock' };
 export const MCP_CONFIG_IN_BOX = '/run/aiws/mcp-config.json';
@@ -109,7 +111,7 @@ function locationsOf(input: any): string[] | 'bad' {
 // a read-only turn cannot edit, everything else asks the person.
 export function claudePolicy(ask: GateAsk, cwd: string, writable: boolean): 'allow' | 'deny' | 'ask' {
   // Asking a colleague changes nothing; assigning work is not itself a change (the member's own work asks as usual).
-  if (ask.toolName === COLLEAGUE_TOOL || ask.toolName === ASSIGN_TOOL) return 'allow';
+  if (OWN_TOOLS.has(ask.toolName)) return 'allow';
   const locs = locationsOf(ask.input);
   const input: any = isObj(ask.input) ? ask.input : {};
   if (EDIT_TOOLS.has(ask.toolName) && !writable) return 'deny';
@@ -335,7 +337,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
               core.emit({ type: 'text', delta: b.text });
             } else if (b.type === 'tool_use' && typeof b.id === 'string') {
               const name = String(b.name ?? 'tool');
-              if (name === GATE_TOOL || name === COLLEAGUE_TOOL || name === ASSIGN_TOOL) continue; // the runner shows the question itself ("Asked Gemini: ...")
+              if (name === GATE_TOOL || OWN_TOOLS.has(name)) continue; // the runner shows the question itself ("Asked Gemini: ...")
               const t = { kind: claudeKind(name), title: claudeTitle(name, b.input) };
               tools.set(b.id, t);
               core.emit({ type: 'tool', id: b.id, kind: t.kind, title: t.title, status: 'running' });
