@@ -489,8 +489,8 @@ The [desktop sign-in page](docs/screenshots/sign-in.png) and all the screenshots
 
 ## Updating
 
-**Upgrading from 1.5.0 or earlier?** Finish active work and take a full backup before updating.
-Version 1.6.0 upgrades each tab's database to schema 14 when its runner starts. Check that all
+**Upgrading from 1.7.0 or earlier without `aiws-upgrade`?** Finish active work and take a full backup before updating.
+Versions 1.6.0 and 1.8.0 upgrade each tab's database (to schema 14 and 15) when its runner starts. Check that all
 runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
 databases and files along with the old code. Preserve newer work separately before restoring.
 
