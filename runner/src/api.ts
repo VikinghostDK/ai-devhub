@@ -438,6 +438,10 @@ export function createApi(engine: Engine, o: ApiOptions) {
       if (m === 'PATCH') return send(res, 200, engine.renameProject(seg[1], await body()));
       if (m === 'DELETE') { engine.deleteProject(seg[1]); return send(res, 204); }
     }
+    if (seg[0] === 'projects' && seg.length === 3 && seg[2] === 'memory') {
+      if (m === 'GET') return send(res, 200, engine.projectMemory(seg[1]));
+      if (m === 'PUT') return send(res, 200, engine.putProjectMemory(seg[1], await body()));
+    }
     if (seg[0] === 'fs') return fsRoute(req, res, seg, url, m, body);
     if (seg[0] === 'servers') {
       const sv = engine.servers;

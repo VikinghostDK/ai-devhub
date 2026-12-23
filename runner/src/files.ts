@@ -539,10 +539,14 @@ export class Files {
     }
     return this.withDir(['projects'], (d) => {
       if (WIN && this.existsNoCase(d, name)) throw new ApiError(409, 'exists', 'That project exists.');
-      try { mkdirSync(`${d.path}/${name}`, { mode: 0o700 }); } catch (err) {
-        if (errCode(err) === 'EEXIST') throw new ApiError(409, 'exists', 'That project exists.');
-        throw err;
-      }
+      // One step: a name that is taken rolls back, so the existing project keeps its memory.
+      this.store.tx(() => {
+        this.store.newProjectMemory(name);
+        try { mkdirSync(`${d.path}/${name}`, { mode: 0o700 }); } catch (err) {
+          if (errCode(err) === 'EEXIST') throw new ApiError(409, 'exists', 'That project exists.');
+          throw err;
+        }
+      });
       return { name, updatedAt: this.now(), conversations: 0 };
     });
   }
@@ -572,7 +576,7 @@ export class Files {
     return this.withDir(['projects'], (d) => {
       const t = { id: randomUUID(), name, from: 'projects', kind: 'folder' as const, size: this.sizeOf(d.path, name), deletedAt: this.now() };
       renameSync(`${d.path}/${name}`, join(this.trashDir, t.id));
-      this.store.insertTrash(t);
+      this.store.tx(() => { this.store.insertTrash(t); this.store.trashProjectMemory(name, t.id); });
       return t;
     });
   }
@@ -873,8 +877,8 @@ export class Files {
         out.push(this.withDir(['projects'], (d) => {
           const cand = this.freeName(d, t.name);
           renameSync(join(this.trashDir, t.id), `${d.path}/${cand}`);
-          this.store.deleteTrash(t.id);
-          this.onProjectRestored(t.id, cand);
+          // First what belongs to it comes back, then the entry goes: deleting it drops what is still in the trash.
+          this.store.tx(() => { this.onProjectRestored(t.id, cand); this.store.deleteTrash(t.id); });
           return this.entry(d, cand, 'projects')!;
         }));
         continue;

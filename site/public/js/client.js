@@ -52,6 +52,7 @@ export function createClient(env = {}) {
   };
   const listeners = new Set();
   let es = null, retryTimer = null, retries = 0, searchTimer = null, generation = 0;
+  let tabGeneration = 0;          // changes with the open tab only; generation also with the conversation
   let lastTyping = 0, renewTimer = null;
   const busyChecks = new Set();
   const waiters = [];
@@ -65,7 +66,7 @@ export function createClient(env = {}) {
   // Quiet: nothing being uploaded or sent, and no typing for a while. Only then may the page leave.
   function quiet() {
     for (const f of busyChecks) if (f()) return false;
-    return !state.busy.send && !state.uploads.some(u => u.status === 'uploading') && now() - lastTyping > QUIET_AFTER_TYPING;
+    return !state.busy.send && !state.busy.memory && !state.uploads.some(u => u.status === 'uploading') && now() - lastTyping > QUIET_AFTER_TYPING;
   }
   function here() {
     const q = new URLSearchParams();
@@ -247,6 +248,7 @@ export function createClient(env = {}) {
     if (!state.categories.some((c) => c.id === id)) throw new ApiError(0, 'category', 'No such category.');
     closeStream();
     generation++;
+    tabGeneration++;
     Object.assign(state, { category: id, providers: [], mcp: [], conversations: [], projects: [], servers: [], current: null, attachments: [], uploads: [], error: null,
       signins: signinsByTab[id] || (signinsByTab[id] = {}), roles: [], teams: [] });
     changed();
@@ -379,6 +381,7 @@ export function createClient(env = {}) {
     if (state.category === id) {
       closeStream();
       generation++;
+      tabGeneration++;
       Object.assign(state, { category: state.categories.length ? state.category : null, current: null, conversations: [], providers: [], mcp: [], projects: [], servers: [], signins: {} });
       changed();
     }
@@ -576,8 +579,10 @@ export function createClient(env = {}) {
     try {
       const p = await api('PATCH', cat('/projects/' + enc(name)), { name: String(newName) });
       state.projects = state.projects.map((x) => (x.name === name ? p : x));
-      if (state.current && state.current.conversation.project === name) state.current.conversation = { ...state.current.conversation, project: p.name };
-      state.conversations = state.conversations.map((c) => (c.project === name ? { ...c, project: p.name } : c));
+      // A detached conversation belonged to an earlier project of this name, not to this one.
+      const follow = (c) => (c.project === name && !c.projectDetached ? { ...c, project: p.name } : c);
+      if (state.current) state.current.conversation = follow(state.current.conversation);
+      state.conversations = state.conversations.map(follow);
       changed();
       return p;
     } catch (e) { fail(e); return null; }
@@ -590,6 +595,56 @@ export function createClient(env = {}) {
       changed();
       return true;
     } catch (e) { fail(e); return false; }
+  }
+
+  /**
+   * Reads again which project each conversation belongs to, after one was trashed or restored here. The open
+   * conversation takes only its project from the answer: everything else about it comes from the live stream.
+   */
+  async function refreshProjectLinks() {
+    const open = state.current, g = generation;
+    const link = async () => {
+      if (!open) return;
+      try {
+        const { conversation: c } = await api('GET', cat('/conversations/' + enc(open.conversation.id)));
+        if (g !== generation || state.current !== open || !c) return;
+        open.conversation = { ...open.conversation, project: c.project, projectDetached: !!c.projectDetached };
+        changed();
+      } catch { /* the next event or snapshot brings it */ }
+    };
+    await Promise.all([loadProjects(), loadConversations(), link()]);
+  }
+
+  // ---- Project memory --------------------------------------------------------------------------
+  // Read only when it is opened, never with the page. Both calls throw ApiError (409 stale_memory: saved
+  // elsewhere since it was read) and give null when the answer no longer belongs to the open tab or a
+  // newer read took over. A memory remembers its tab and project, so a write goes where it was read.
+  let memoryTurn = 0;
+  const memoryPath = (m) => `/api/${m.category}/projects/${enc(m.project)}/memory`;
+  const memoryEntry = (e) => ({ id: String(e.id), kind: e.kind, text: String(e.text), enabled: !!e.enabled });
+  function memoryFrom(r, { category, project }) {
+    if (!r || typeof r.revision !== 'string' || !Array.isArray(r.entries)) throw new ApiError(0, 'bad_answer', 'The server returned no project memory.');
+    return { category, project, revision: r.revision, entries: r.entries.map(memoryEntry) };
+  }
+  async function loadMemory(project) {
+    const at = { category: state.category, project: String(project) };
+    const g = tabGeneration, turn = ++memoryTurn;
+    const stale = () => g !== tabGeneration || turn !== memoryTurn;
+    try {
+      const r = await api('GET', memoryPath(at), undefined, { timeoutMs: 30_000 });
+      return stale() ? null : memoryFrom(r, at);
+    } catch (e) { if (stale()) return null; throw e; }
+  }
+  /** Replaces the whole list, on top of the revision it was read at. One save at a time. */
+  async function saveMemory(memory, entries) {
+    if (state.busy.memory) throw new ApiError(0, 'busy', 'Memory is still being saved.');
+    const g = tabGeneration;
+    memoryTurn++;                 // a read still under way is older than this
+    setBusy('memory', true);
+    try {
+      const r = await api('PUT', memoryPath(memory), { revision: memory.revision, entries: entries.map(memoryEntry) }, { timeoutMs: 30_000 });
+      return g === tabGeneration ? memoryFrom(r, memory) : null;
+    } finally { setBusy('memory', false); }
   }
 
   // ---- Servers ---------------------------------------------------------------------------------
@@ -1019,7 +1074,7 @@ export function createClient(env = {}) {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     start, selectCategory, refreshState: () => loadState(true), setMcp,
     loadRoles, loadTeams, addRole, updateRole, removeRole, addTeam, updateTeam, removeTeam,
-    loadPrograms, refreshActivity: pollActivity, refreshStateQuietly, loadProjects, createProject, renameProject, deleteProject, hostKeyChange, hostKeyQuestion, acceptHostKey, loadServers, addServer, updateServer, checkServer, deleteServer, copyPublicKey,
+    loadPrograms, refreshActivity: pollActivity, refreshStateQuietly, loadProjects, createProject, renameProject, deleteProject, refreshProjectLinks, loadMemory, saveMemory, hostKeyChange, hostKeyQuestion, acceptHostKey, loadServers, addServer, updateServer, checkServer, deleteServer, copyPublicKey,
     setBypass, setServers, bypassQuestion,
     api, request, refreshSession, categoryPath: cat, fail,
     loadConversations, search, showArchived, createConversation, openConversation, closeConversation,

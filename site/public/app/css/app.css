@@ -1149,6 +1149,127 @@ nav .signal svg{width:15px;height:15px}
  .teamRoster{scrollbar-width:none}
 }
 
+/* Project memory: a second item on the folder line, and one dialog. */
+.contextLine{display:flex;align-items:center;width:max-content;max-width:calc(100% + 4px);min-width:0;margin:1px 0 -3px -4px;font:var(--ui);color:var(--muted)}
+.contextLine #location{margin:0;min-width:0;flex:0 1 auto}
+#location :is(svg,.gone){flex:none}
+.contextDot{flex:none;padding:0 2px}
+.contextDot:has(+[hidden]){display:none}
+#memoryOpen{flex:none;font-size:13px;color:var(--muted);padding:2px 4px;min-height:24px;gap:6px}
+#memoryOpen svg,#filesMemory svg,.memoryHead>svg,.memoryKind svg{color:var(--accent)}
+#projectMemory{width:min(94vw,590px);max-width:none;max-height:85dvh;padding:0;overflow:hidden;overflow-wrap:anywhere;text-align:left}
+#projectMemory[open]{display:flex;flex-direction:column}
+#projectMemory>*{flex:none}
+.memoryHead{display:flex;align-items:center;gap:10px;padding:14px 14px 0 22px}
+#memoryTitle{flex:1;font-size:19px;font-weight:600;letter-spacing:-.02em;color:var(--ink);outline:none}
+.memoryMeta{display:flex;gap:4px;padding:0 22px;font-size:12px;color:var(--muted);min-width:0}
+.memoryMeta span+span{flex:none}
+.memoryNotice:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:12px 22px 0;padding:9px 12px;border-radius:7px;background:#382222;color:#ffc4b4}
+.memoryNotice span{flex:1 1 200px;min-width:0}
+#projectMemory>.memoryMain{display:flex;flex-direction:column;flex:0 1 auto;min-height:0;padding-top:14px}
+.memoryMain[aria-busy=true]{opacity:.65;cursor:progress}
+.memoryIntro,.memoryTools,.memoryState,.memoryEmpty{padding:0 22px;flex:none}
+.memoryIntro,.memoryState{color:var(--muted)}
+.memoryState{padding-block:14px 20px}
+.memoryState p{margin-bottom:10px}
+.memoryTools{display:flex;gap:10px;margin:14px 0 12px}
+.memoryTools .search{flex:1;min-width:0}
+.memoryTools+.memoryIntro{margin-bottom:10px}
+.memoryRows{flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-top:1px solid var(--line)}
+.memoryRows ul{list-style:none;margin:0;padding:0 22px}
+.memoryRow{padding:7px 0 13px}
+.memoryRow+.memoryRow{border-top:1px solid var(--line)}
+.memoryRowHead{display:flex;align-items:center;gap:8px;min-height:36px}
+.memoryRowHead small{color:var(--muted);font-size:12px}
+.memoryKind{display:flex;align-items:center;gap:6px;margin-right:auto;font-size:12px;color:var(--muted)}
+.memoryRow .toggle{height:36px;padding:0 6px;font-size:12px}
+.memoryRow .icon{color:var(--muted);margin-right:-8px}
+.memoryText{white-space:pre-wrap;line-height:1.5}
+.paused :is(.memoryText,.memoryKind svg){color:var(--muted)}
+.memoryEmpty{padding-block:16px 6px}
+.memoryEmpty strong,.memoryShare strong{font-weight:600}
+.memoryEmpty>p{color:var(--muted);margin-top:4px}
+.memoryExample{border-left:2px solid var(--line);padding:2px 0 2px 12px;margin:12px 0 18px}
+.memoryHelp{border-top:1px solid var(--line);margin-top:0;padding:11px 22px 13px;font-size:12px;color:var(--muted)}
+.memoryMain:has(.memoryEmpty){padding-bottom:16px;overflow:auto}
+.memoryForm{display:flex;flex-direction:column;min-height:0}
+.memoryFields{padding:6px 22px 16px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.memoryBack{display:flex;align-items:center;gap:8px;margin:0 0 8px -10px}
+.memoryBack h3{margin:0;font-size:15px;font-weight:600}
+.memoryBack .plain{color:var(--muted);padding-inline:10px}
+.memoryKinds{border:0;margin:0 0 14px;padding:0;min-width:0;display:flex;flex-wrap:wrap;gap:4px 20px}
+.memoryKinds legend,.memoryLabel{padding:0;font-weight:600;margin-bottom:5px}
+.memoryLabel{display:block}
+.memoryKinds label{display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer}
+.memoryKinds input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
+.memoryFields textarea{background:var(--bg);border:1px solid #525258;border-radius:7px;padding:10px;min-height:118px;max-height:34dvh;resize:vertical;line-height:1.5}
+.memoryFields textarea[aria-invalid=true]{border-color:#ff9684}
+.memoryHint{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;margin-top:6px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.memoryHint.over,#projectMemory .memoryDanger{color:#ffac94}
+#projectMemory .memoryShare{width:100%;height:auto;min-height:44px;justify-content:space-between;gap:14px;text-align:left;margin-top:12px;padding:6px 0;outline-offset:0}
+.memoryShare small{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+.memoryShare i{flex:none}
+.memoryFoot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;border-top:1px solid var(--line);padding:11px 22px}
+.memoryFoot p{flex:1 1 180px}
+.memoryFoot .memoryDanger{margin-left:-10px}
+.memoryDelete,.memoryDelete:hover:not(:disabled){background:#ffac94;color:var(--on);font-weight:600;min-height:36px;padding:7px 12px}
+.memoryOther{border-left:2px solid var(--accent);padding:2px 0 2px 12px;margin-bottom:16px}
+.memoryOther .memoryText{max-height:22dvh;overflow:auto;margin-bottom:10px;scrollbar-width:thin}
+@media(max-width:650px){
+ .contextDot{padding:0}
+ #memoryOpen{min-width:32px;font-size:12px}
+ #memoryOpen span{display:none}
+}
+@media(max-width:540px){
+ #projectMemory{width:100%;margin:auto 0 0;border-width:1px 0 0;border-radius:14px 14px 0 0;padding-bottom:env(safe-area-inset-bottom)}
+ .memoryHead{padding:10px 8px 0 16px}
+ .memoryMeta,.memoryIntro,.memoryTools,.memoryState,.memoryEmpty,.memoryRows ul,.memoryFields,.memoryFoot,.memoryHelp{padding-inline:16px}
+ .memoryNotice:not(:empty){margin-inline:16px}
+ .memoryTools input,.memoryFields textarea{font-size:16px}
+ .memoryFoot button,.memoryTools button{min-height:40px}
+ .memoryKinds{gap:2px 14px}
+}
+/* Fingers: the switch, Edit, Close and the categories. */
+@media(max-width:540px),(pointer:coarse){
+ .memoryRow .toggle{height:44px;padding-inline:8px}
+ .memoryRow .icon,.memoryHead .icon{width:44px;height:44px}
+ .memoryKinds label{min-height:40px}
+ .memoryFoot button,.memoryTools button,.memoryBack button,.memoryOther button{min-height:40px}
+}
+/* After a conflict the long label gets a row of its own: Delete and Cancel above, the full-width save below. */
+@media(max-width:420px){
+ .memoryFoot.replacing .primary{flex:1 0 100%}
+}
+/* Small phones upright: a tighter editor, and the sharing switch stays above Save while the fields scroll. */
+@media(max-width:540px) and (min-height:541px) and (max-height:740px){
+ #projectMemory:has(.memoryForm){max-height:calc(100dvh - 16px)}
+ #projectMemory>.memoryMain:has(.memoryForm){padding-top:6px}
+ .memoryFields{padding-block:4px 0;scroll-padding-bottom:72px}
+ .memoryBack{margin-bottom:4px}
+ .memoryKinds{margin-bottom:6px}
+ .memoryFields textarea{height:88px;min-height:88px}
+ #projectMemory .memoryShare{position:sticky;bottom:0;z-index:1;margin-top:6px}
+ #projectMemory .memoryShare:not(:hover){background:var(--side)}
+ #projectMemory .memoryShare:focus-visible{outline-offset:-2px}
+}
+/* Short windows (a phone on its side, a keyboard): the dialog is the only scroller and nothing inside it is. */
+@media(max-height:540px){
+ #projectMemory{max-height:calc(100dvh - 16px);overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin}
+ #projectMemory[open],#projectMemory>.memoryMain,.memoryForm{display:block}
+ .memoryMain:has(.memoryEmpty),.memoryRows,.memoryFields{overflow:visible}
+ .memoryOther .memoryText{max-height:none;overflow:visible}
+ #projectMemory .memoryFields textarea{min-height:76px;max-height:none}
+ .memoryHelp{padding-block:6px}
+}
+/* The title and Close stay in reach only where that leaves room for the rest. */
+@media(min-height:340px) and (max-height:540px){
+ #projectMemory{scroll-padding-top:60px}
+ .memoryHead{position:sticky;top:0;z-index:1;background:var(--side);padding-block:6px}
+}
+.contextLine button:focus-visible,#filesMemory:focus-visible,#projectMemory :is(button,textarea,input):focus-visible{outline-width:2px;outline-offset:2px}
+.memoryTools .search:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+#projectMemory .search input:focus-visible{outline:none}
+
 .fullTask>div{white-space:pre-wrap;overflow-wrap:anywhere;padding-block:6px;color:#ceced3}
 .hasTeamRail .assignment .copy .memberLog .remoteOutput{padding:10px}
 .teamCard .teamStatus{max-width:110px;white-space:normal}

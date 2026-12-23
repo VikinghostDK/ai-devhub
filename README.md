@@ -33,7 +33,7 @@ and track which agent is waiting for approval.
 
 - **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
 - **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
-- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
+- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
 - **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
 - **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
@@ -215,6 +215,35 @@ conversation's approval and Bypass settings. The lead waits for writing assignme
 16 assignments with up to 30 minutes per assignment and a two-hour team budget. **Stop** cancels the team's work.
 Each member uses the subscription for its AI, so one message can use several turns of your allowance.
 
+## Project memory
+
+Save a decision once and carry it into the next conversation, even when you switch AIs.
+Open a shared project in **Files**, or start a conversation in that project. Choose **Memory**
+beside the folder name and select **Add entry**.
+
+| Category | Example |
+| --- | --- |
+| Instruction | Run the keyboard navigation tests before changing the sidebar. |
+| Decision | Keep the navigation rail at 72 px on desktop. Use a slide-out menu below 900 px. |
+| Note | The staging dashboard uses sample data. |
+
+![Project memory with two shared entries and one paused note](docs/screenshots/project-memory.png)
+
+**You decide what to save.** Search the list, edit an entry, or switch it to **Paused** to keep it
+out of future prompts. If another browser changes the list while you edit, you can compare the saved
+version with your draft before deciding which to keep.
+
+Each message uses the entries shared when you send it. Every participating AI, including a delegated
+team member, receives the same set. A change during a run takes effect on your next message.
+Conversations with their own folder have no project memory. Each project holds up to 40 entries,
+with 2,000 characters per entry and 12,000 in total, including paused entries.
+
+Keep secrets out of memory. Shared text goes to the AI providers you use and counts toward their
+context limits. Pausing or deleting an entry cannot retract earlier prompts, AI replies or backups.
+Memory lives in the tab's database and follows the project when you rename, trash or restore it in
+**Files**. Use **Files** for these operations because replacing folders directly on disk can leave
+old entries associated with a reused name.
+
 ## Files and projects
 
 Paste screenshots into the message box to compare them or ask a question. PNG, JPEG, GIF, WebP and AVIF
@@ -351,6 +380,11 @@ For the parts and the path of a message, see [docs/architecture.md](docs/archite
 The [desktop sign-in page](docs/screenshots/sign-in.png) and all the screenshots above use sample data.
 
 ## Updating
+
+**Upgrading from 1.3.0 or earlier?** Finish active work and take a full backup before updating.
+Project memory upgrades each tab's database to schema 12 when its runner starts. Check that all
+runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
+databases and files along with the old code. Preserve newer work separately before restoring.
 
 Update the code by getting the new version and running the installer again with the same options. Without options the
 installer keeps what the earlier run chose.

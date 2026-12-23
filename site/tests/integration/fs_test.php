@@ -322,3 +322,37 @@ test('project rename and delete: one encoded name, nothing else', function () {
     }
     eq([], fs_log_since('studio', $n), 'runner untouched');
 });
+
+test('project memory passes through with session, CSRF and tab checks; a stale write comes back as 409', function () {
+    $b = fs_user();
+    $csrf = $b->csrf();
+    $url = '/api/personal/projects/Shared%20notes/memory';
+    $b->write('POST', '/api/personal/projects', ['name' => 'Shared notes'], $csrf);
+    $first = json_decode($b->get($url)['body'], true);
+    eq([], $first['entries'], 'a new project is empty');
+    $entries = [['id' => '6f1c1a52-3c55-4a5e-9a37-0d1f5d3f8a01', 'kind' => 'decision', 'text' => 'Blåbær æøå', 'enabled' => true]];
+    $body = ['revision' => $first['revision'], 'entries' => $entries];
+
+    $n = count(h_runner_log('personal'));
+    eq(401, (new Browser())->get($url)['status'], 'signed out');
+    eq(403, $b->request('PUT', $url, ['body' => json_encode($body), 'headers' => ['Content-Type: application/json']])['status'], 'no CSRF');
+    eq(404, $b->get('/api/nosuchtab/projects/Shared%20notes/memory')['status'], 'a tab not in the registry');
+    eq(405, $b->write('POST', $url, $body, $csrf)['status']);
+    foreach (['%2e%2e', 'a%2Fb', 'a%252Fb', '%00'] as $bad) {
+        ok(in_array($b->write('PUT', "/api/personal/projects/$bad/memory", $body, $csrf)['status'], [400, 404], true), $bad);
+    }
+    eq([], fs_log_since('personal', $n), 'runner untouched');
+
+    $r = $b->write('PUT', $url, $body, $csrf);
+    eq(200, $r['status'], $r['body']);
+    $saved = json_decode($r['body'], true);
+    eq($entries, $saved['entries']);
+    ok($saved['revision'] !== $first['revision'], 'a new revision');
+    eq($saved, json_decode($b->get($url)['body'], true));
+    $stale = $b->write('PUT', $url, $body, $csrf);
+    eq(409, $stale['status']);
+    eq('stale_memory', json_decode($stale['body'], true)['error']['code']);
+    // Another tab has its own runner: the same project name there is another project.
+    $b->write('POST', '/api/work/projects', ['name' => 'Shared notes'], $csrf);
+    eq([], json_decode($b->get('/api/work/projects/Shared%20notes/memory')['body'], true)['entries'], 'not shared between tabs');
+});

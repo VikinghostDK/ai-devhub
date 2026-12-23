@@ -178,6 +178,30 @@ test('file routes are allowed with their methods and parameters only', function 
     }
 });
 
+test('project memory: GET and PUT under one encoded project name, nothing else', function () {
+    foreach (['GET', 'PUT'] as $m) eq(['kind' => 'json', 'path' => '/projects/My%20site/memory', 'query' => []], aiws_route($m, 'projects/My%20site/memory'), $m);
+    foreach (['POST', 'PATCH', 'DELETE'] as $m) eq(405, aiws_route($m, 'projects/site/memory')['error'] ?? null, $m);
+    // A project that is itself called "memory" is still a project.
+    eq('/projects/memory', aiws_route('PATCH', 'projects/memory')['path']);
+    eq('/projects/memory/memory', aiws_route('GET', 'projects/memory/memory')['path']);
+    foreach (['projects/../memory', 'projects/%2e%2e/memory', 'projects/a%2Fb/memory', 'projects/a%252Fb/memory', 'projects/a%00/memory',
+              'projects//memory', 'projects/a/memory/', 'projects/a/memory/x', 'projects/a/other'] as $bad) eq(404, aiws_route('GET', $bad)['error'] ?? null, $bad);
+});
+
+test('project routes: a long Unicode name fits when encoded, up to one folder name of 255 bytes', function () {
+    foreach ([str_repeat('ø', 64), str_repeat('語', 64), str_repeat('😀', 32), str_repeat('語', 64) . ' (2)', str_repeat('語', 85)] as $name) {
+        $path = 'projects/' . rawurlencode($name);
+        foreach (['GET', 'PUT'] as $m) eq(['kind' => 'json', 'path' => "/$path/memory", 'query' => []], aiws_route($m, "$path/memory"), "$m $name");
+        foreach (['PATCH', 'DELETE'] as $m) eq("/$path", aiws_route($m, $path)['path'] ?? null, "$m $name");
+        eq('', aiws_route_query("/$path/memory", ['x' => '1']), $name);
+    }
+    $long = rawurlencode(str_repeat('語', 60));
+    foreach ([rawurlencode(str_repeat('語', 86)), str_repeat('a', 256), "$long%2Fb", "$long%252Fb", "$long%00", "$long%E8", "$long/b"] as $bad) {
+        eq(404, aiws_route('GET', "projects/$bad/memory")['error'] ?? null, $bad);
+        eq(404, aiws_route('PATCH', "projects/$bad")['error'] ?? null, $bad);
+    }
+});
+
 test('a skill file for review: the skill name and one relative path, nothing else', function () {
     eq('json', aiws_route('GET', 'skills/notes/file')['kind']);
     eq(405, aiws_route('PUT', 'skills/notes/file')['error']);

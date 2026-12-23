@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProviderId, ProviderStatus,
+  Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProjectMemory, ProviderId, ProviderStatus,
   ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
 } from './contract.ts';
+import { checkMemory, memoryText } from './memory.ts';
 import { ApiError, Files, cleanFileName, imageSize, isRaster, sniffMime } from './files.ts';
 import type { OpenedFile } from './files.ts';
 import { Mcp } from './mcp.ts';
@@ -91,6 +92,7 @@ interface Run {
   stagedPending: boolean;       // attachments still to be placed before a read-only turn can see them
   leftOut: string[];            // compare: why an answer is not in the merge
   team: TeamRun | null;         // team mode
+  memory: string;               // the project's memory as it was when the message was sent: the same for every turn; '' without
 }
 export const MAX_ASKS = 6;      // per lead turn
 
@@ -302,9 +304,12 @@ export class Engine {
   }
 
   // ---- shaping output -------------------------------------------------------------------------
-  conversationOut(c: Conversation): Conversation {
+  // c comes from the store, which marks a project in the trash; only the others need a look at the folder.
+  conversationOut(c: Conversation, exists = (name: string) => this.files.projectExists(name)): Conversation {
     const team = c.mode === 'team';
-    return { ...c, busy: this.runs.has(c.id), via: this.servers.via(c.servers ?? []), members: team ? c.members ?? [] : [] };
+    const out: Conversation = { ...c, busy: this.runs.has(c.id), via: this.servers.via(c.servers ?? []), members: team ? c.members ?? [] : [] };
+    if (c.project && !c.projectDetached && !exists(c.project)) out.projectDetached = true;
+    return out;
   }
 
   // Participants as older readers know them, from a team's members: each AI once, the lead's first (at most 3).
@@ -583,7 +588,13 @@ export class Engine {
   }
 
   listConversations(q: string, archived: boolean): Conversation[] {
-    return this.store.listConversations(q, archived).map((c) => this.conversationOut(c));
+    const seen = new Map<string, boolean>(); // each project folder is looked at once per list
+    const exists = (name: string) => {
+      let there = seen.get(name);
+      if (there === undefined) { there = this.files.projectExists(name); seen.set(name, there); }
+      return there;
+    };
+    return this.store.listConversations(q, archived).map((c) => this.conversationOut(c, exists));
   }
 
   patchConversation(id: string, body: any): Conversation {
@@ -746,6 +757,20 @@ export class Engine {
     });
   }
 
+  // The person's shared notes for a project (memory.ts). A change counts from the next message, also while an AI works.
+  projectMemory(name: string): ProjectMemory {
+    if (!this.files.projectExists(name)) throw new ApiError(404, 'not_found', 'No such project.');
+    return this.store.projectMemory(name);
+  }
+
+  putProjectMemory(name: string, body: unknown): ProjectMemory {
+    if (!this.files.projectExists(name)) throw new ApiError(404, 'not_found', 'No such project.');
+    const { revision, entries } = checkMemory(body);
+    const saved = this.store.putProjectMemory(name, revision, entries);
+    if (!saved) throw new ApiError(409, 'stale_memory', 'The project memory changed since you opened it.');
+    return saved;
+  }
+
   private projectRestored(trashId: string, name: string): void {
     this.store.tx(() => {
       for (const r of this.store.reattachProject(trashId, name)) {
@@ -905,6 +930,7 @@ export class Engine {
       convId, kind, steps, idx: 0, stopped: false, image: !!image, current: null, extras: new Set(), startedAt: now,
       title: conv.title, participants: conv.participants.map((p) => ({ ...p })), group: kind === 'steps' ? null : randomUUID(),
       cutoffN: 0, stagedPending: fileIds.length > 0, leftOut: [],
+      memory: conv.project ? memoryText(this.store.projectMemory(conv.project).entries, this.userLabel) : '',
       team: kind === 'team' ? {
         members: conv.members.map((m) => ({ ...m })), assigns: 0, deadline: now + this.teamTotalMs, timer: null,
         writer: null, writeQueue: [], readers: new Set(), readQueue: [],
@@ -1466,6 +1492,8 @@ export class Engine {
     if (turn.run.image) {
       prompt += `\n\n(Image request: make exactly one image for the newest message from ${this.userLabel}, then reply in one or two sentences.)`;
     }
+    // On every turn, a resumed session's too, and in front, so the newest message stays the last thing said.
+    if (turn.run.memory) prompt = `${turn.run.memory}\n\n${prompt}`;
     const root = this.rootKey(conv);
     const cwd = this.rootDir(conv);
     if (!conv.project) mkdirSync(cwd, { recursive: true, mode: 0o700 });

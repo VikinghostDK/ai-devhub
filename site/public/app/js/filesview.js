@@ -100,7 +100,7 @@ export default function filesView(ctx) {
   let projectsKey = '';
   function renderProjects(force = false) {
     const own = roots.filter(isOwn), shared = roots.filter((r) => !isOwn(r));
-    const key = JSON.stringify([roots.map((r) => [r.path, r.label]), rootOf(cwd), (fm.state.trash || []).length, client.state.conversations.map((c) => [c.id, c.busy, c.project])]);
+    const key = JSON.stringify([roots.map((r) => [r.path, r.label]), rootOf(cwd), (fm.state.trash || []).length, client.state.conversations.map((c) => [c.id, c.busy, c.project, !!c.projectDetached])]);
     if (key === projectsKey && !force) return;
     projectsKey = key;
     const item = (r) => h('button', { 'data-project': r.path, 'aria-current': String(rootOf(cwd) === r.path), title: labelOf(r) },
@@ -130,6 +130,12 @@ export default function filesView(ctx) {
     });
   });
 
+  // Shared memory belongs to a project: not to Trash, nor to a conversation's own folder.
+  const memoryProject = () => (cwd && cwd.startsWith('projects/') ? cwd.split('/')[1] : null);
+  const memoryButton = h('button', { type: 'button', id: 'filesMemory', class: 'plain', hidden: true, 'aria-haspopup': 'dialog',
+    onclick: () => ctx.memoryView.open(memoryProject(), memoryButton) }, icon('memory', 16), h('span', { class: 'wide', text: 'Memory' }));
+  $('#linked').before(memoryButton);
+
   // ---- The folder ----------------------------------------------------------------------------------
   function renderFiles() {
     if (!inFiles()) return;
@@ -140,6 +146,9 @@ export default function filesView(ctx) {
     else fill(title, icon('trash'), h('h1', { text: 'Trash' }));
     const count = cwd ? linked(rootOf(cwd)).length : 0;
     $('#linked').hidden = !cwd;
+    memoryButton.hidden = !memoryProject();
+    memoryButton.title = memoryProject() ? 'Memory for ' + memoryProject() : '';
+    memoryButton.setAttribute('aria-label', memoryButton.title);
     fill($('#linked'), icon('chat', 16), String(count), h('span', { class: 'wide', text: 'conversation' + (count === 1 ? '' : 's') }));
     $('#browserPane').hidden = !!opened;
     $('#inspect').hidden = !opened;
@@ -368,6 +377,7 @@ export default function filesView(ctx) {
       const ok = isRoot(n) ? await fm.deleteProject(n.name) : await fm.trash([n.path]);
       if (!ok) return lastError('It could not be moved to the trash.');
       fm.loadTrash();
+      if (isRoot(n)) await client.refreshProjectLinks();
       if (isRoot(n)) navigate(ctx.folderPath(ctx.current()) || null);
       else { clearPreview(); renderFiles(); }
       toast('Moved to trash');
@@ -377,6 +387,7 @@ export default function filesView(ctx) {
   async function restore(n) {
     if (!(await fm.restore([n.id]))) { toast(lastError('Restore the parent folder first.')); return; }
     loadRoots();
+    client.refreshProjectLinks();   // a restored project takes its conversations back
     renderFiles();
     toast('Restored ' + n.name);
   }

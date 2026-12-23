@@ -61,6 +61,7 @@ const PATHS = {
   bolt: 'M14 2 4 14h7l-1 8 10-12h-7z',
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
 
+  memory: 'M19 17H7a2 2 0 0 0 0 4h12V3H7a2 2 0 0 0-2 2v14M10 3v8l2.5-2 2.5 2V3',
   compare: 'M3 4h4l5 8h9M3 12h9M3 20h4l5-8m5-4 4 4-4 4',
   advice: 'M3 4h13v10H8l-5 4ZM19 8h2v13l-5-4h-5',
   exit: 'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',

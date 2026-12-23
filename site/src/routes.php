@@ -46,7 +46,9 @@ function aiws_routes(): array
         ["files/$id", ['GET' => 'download'], []],
         ["approvals/$id", ['POST' => 'json'], []],
         ["projects", ['GET' => 'json', 'POST' => 'json'], []],
-        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,200}", ['PATCH' => 'json', 'DELETE' => 'json'], []],
+        // A project name is one folder name: at most 255 bytes, so 765 characters when every byte is encoded.
+        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}", ['PATCH' => 'json', 'DELETE' => 'json'], []],
+        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}/memory", ['GET' => 'json', 'PUT' => 'json'], []],
         ["fs", ['GET' => 'json'], ['path']],
         ["fs/file", ['GET' => 'accel'], ['path', 'download']],
         ["fs/text", ['GET' => 'json', 'PUT' => 'json'], ['path']],
@@ -76,11 +78,11 @@ function aiws_route(string $method, string $rest): array
     foreach (aiws_routes() as [$pattern, $methods, $query]) {
         if (!preg_match('#^' . $pattern . '$#D', $rest)) continue;
         if (!isset($methods[$method])) return ['error' => 405, 'allow' => implode(', ', array_keys($methods))];
-        if (str_starts_with($rest, 'projects/')) {
+        if (preg_match('#^projects/([^/]+)(/memory)?$#D', $rest, $m)) {
             // One project name, URI-encoded once: decoded it must be a single plain path part.
-            $name = rawurldecode(substr($rest, 9));
-            if (!aiws_fs_path_ok($name, false) || str_contains($name, '/') || preg_match('/%[0-9A-Fa-f]{2}/', $name)) return ['error' => 404];
-            $rest = 'projects/' . rawurlencode($name);
+            $name = rawurldecode($m[1]);
+            if (strlen($name) > 255 || !aiws_fs_path_ok($name, false) || str_contains($name, '/') || preg_match('/%[0-9A-Fa-f]{2}/', $name)) return ['error' => 404];
+            $rest = 'projects/' . rawurlencode($name) . ($m[2] ?? '');
         }
         return ['kind' => $methods[$method], 'path' => '/' . $rest, 'query' => $query];
     }

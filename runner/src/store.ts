@@ -1,12 +1,13 @@
 // SQLite storage for one category: conversations, messages, the event log, approvals, files,
 // native sessions and MCP servers. Synchronous on purpose: every read and write happens inside
 // one tick, so a snapshot and the event cursor always agree.
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type {
-  Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProviderId, Role, Team, ToolRun,
+  Approval, Conversation, FileRef, McpServer, Member, MemoryEntry, Message, Mode, Participant, ProjectMemory, ProviderId, Role, Team, ToolRun,
 } from './contract.ts';
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export interface StoredEvent { seq: number; conversationId: string; messageId: string | null; event: string; data: unknown }
 // root: the folder the file lives in, as an /fs path: "projects/<name>" or "conversations/<id>".
@@ -164,7 +165,13 @@ const SCHEMA_V11 = `
   CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11]; // MIGRATIONS[i] takes a database from version i to i + 1
+// Version 12: project memory. owner: "projects/<name>", or "trash/<trash id>" while the project is in the trash,
+// so a new project with the same name never meets it.
+const SCHEMA_V12 = `
+  CREATE TABLE project_memory (owner TEXT PRIMARY KEY, revision TEXT NOT NULL, entries TEXT NOT NULL)
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12]; // MIGRATIONS[i] takes a database from version i to i + 1
 
 export class Store {
   db: DatabaseSync;
@@ -235,6 +242,8 @@ export class Store {
       createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), busy: false,
       project: r.project ?? null, bypass: !!r.bypass, servers: JSON.parse(r.servers ?? '[]') as string[], via: [],
       members: JSON.parse(r.members ?? '[]') as Member[],
+      // Known from the row itself; a folder that is gone without the trash is for the engine to see.
+      ...(r.project && r.project_trash ? { projectDetached: true as const } : {}),
     };
   }
 
@@ -281,8 +290,42 @@ export class Store {
     return r?.project_trash ?? null;
   }
 
-  // A project moved or renamed: its conversations, their files and trash entries follow.
+  // ---- project memory -----------------------------------------------------------------------
+  // A project from before version 12, or a folder that appeared by itself, gets its empty row when first read:
+  // its revision must stay the same until something changes.
+  projectMemory(project: string): ProjectMemory {
+    const owner = `projects/${project}`;
+    this.db.prepare("INSERT INTO project_memory (owner, revision, entries) VALUES (?, ?, '[]') ON CONFLICT (owner) DO NOTHING").run(owner, randomUUID());
+    const r = this.db.prepare('SELECT revision, entries FROM project_memory WHERE owner = ?').get(owner) as Row;
+    return { revision: r.revision, entries: JSON.parse(r.entries) as MemoryEntry[] };
+  }
+
+  // Replaces everything; null when the revision is not the current one.
+  putProjectMemory(project: string, revision: string, entries: MemoryEntry[]): ProjectMemory | null {
+    const next = randomUUID();
+    const r = this.db.prepare('UPDATE project_memory SET revision = ?, entries = ? WHERE owner = ? AND revision = ?')
+      .run(next, JSON.stringify(entries), `projects/${project}`, revision);
+    return Number(r.changes) > 0 ? { revision: next, entries } : null;
+  }
+
+  // A new project starts empty, whatever a folder of that name left behind.
+  newProjectMemory(project: string): void {
+    this.db.prepare('DELETE FROM project_memory WHERE owner = ?').run(`projects/${project}`);
+  }
+
+  // Renamed, to the trash or back: the entries follow under a new revision, over anything left at the target.
+  private moveMemory(from: string, to: string): void {
+    this.db.prepare('DELETE FROM project_memory WHERE owner = ?').run(to);
+    this.db.prepare('UPDATE project_memory SET owner = ?, revision = ? WHERE owner = ?').run(to, randomUUID(), from);
+  }
+
+  trashProjectMemory(project: string, trashId: string): void {
+    this.moveMemory(`projects/${project}`, `trash/${trashId}`);
+  }
+
+  // A project moved or renamed: its conversations, their files, trash entries and memory follow.
   moveProject(from: string, to: string): void {
+    this.moveMemory(`projects/${from}`, `projects/${to}`);
     this.db.prepare('UPDATE conversations SET project = ? WHERE project = ? AND project_trash IS NULL').run(to, from);
     this.db.prepare("UPDATE files SET root = ? WHERE root = ?").run(`projects/${to}`, `projects/${from}`);
     this.db.prepare("UPDATE trash SET from_path = ? || substr(from_path, ?) WHERE from_path = ? OR from_path LIKE ? ESCAPE '\\'")
@@ -296,6 +339,7 @@ export class Store {
   }
 
   reattachProject(trashId: string, name: string): { id: string; from: string }[] {
+    this.moveMemory(`trash/${trashId}`, `projects/${name}`);
     const rows = this.db.prepare('SELECT id, project FROM conversations WHERE project_trash = ?').all(trashId) as Row[];
     for (const r of rows) {
       this.db.prepare('UPDATE conversations SET project = ?, project_trash = NULL WHERE id = ?').run(name, r.id);
@@ -549,8 +593,12 @@ export class Store {
     return this.listTrash().find((t) => t.id === id) ?? null;
   }
 
+  // Gone for good, or restored (then a project's memory has moved back already).
   deleteTrash(id: string): void {
-    this.db.prepare('DELETE FROM trash WHERE id = ?').run(id);
+    this.tx(() => {
+      this.db.prepare('DELETE FROM trash WHERE id = ?').run(id);
+      this.db.prepare('DELETE FROM project_memory WHERE owner = ?').run(`trash/${id}`);
+    });
   }
 
   // ---- native sessions ----------------------------------------------------------------------

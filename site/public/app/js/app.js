@@ -4,11 +4,12 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
   load('/app/js/activity.js'), load('/app/js/settings.js'), load('/app/js/connections.js'), load('/app/js/qr.js'),
+  load('/js/memory.js'), load('/app/js/memoryview.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -33,7 +34,7 @@ const mode = $('.mode select'), rooms = $('#rooms');
 const defaultPlaceholder = input.placeholder;
 
 const ctx = {
-  dom, client, fm, mcp, skills,
+  dom, client, fm, mcp, skills, memory: memoryMod,
   renderMarkdown: clientMod.renderMarkdown, isInlineImage: clientMod.isInlineImage,
   previewKind: filesMod.previewKind, highlight: threadMod.highlight, createFileManager: filesMod.createFileManager,
   skillsState: () => skills.state,
@@ -46,7 +47,10 @@ const ctx = {
   current: () => client.state.current && client.state.current.conversation,
   /** The folder a conversation works in: its project, or its own folder (named by its title). */
   folderName: (conv) => (conv ? conv.project || conv.title || 'New conversation' : 'New conversation'),
-  folderPath: (conv) => (conv ? (conv.project ? 'projects/' + conv.project : 'conversations/' + conv.id) : ''),
+  /** Its path; '' when its project is gone, even if another project has taken the name since. */
+  folderPath: (conv) => (!conv || conv.projectDetached ? '' : conv.project ? 'projects/' + conv.project : 'conversations/' + conv.id),
+  /** The project it belongs to now, or null. */
+  liveProject: (conv) => (conv && !conv.projectDetached && conv.project) || null,
   modelName(provider, id) {
     if (!id) return '';
     const p = client.provider(provider);
@@ -62,6 +66,7 @@ ctx.models = modelsMod.default(ctx);
 ctx.servers = serversMod.default(ctx);
 ctx.mcpView = mcpViewMod.default(ctx);
 ctx.skillsView = skillsViewMod.default(ctx);
+ctx.memoryView = memoryViewMod.default(ctx);
 ctx.files = filesViewMod.default(ctx);
 ctx.tabs = () => [...client.state.categories].sort((a, b) => a.order - b.order);
 ctx.settings = settingsMod.default(ctx, qrMod, switchRoom);
@@ -237,6 +242,12 @@ $('#updates').onclick = () => ctx.models.showUpdates();
 $('#manageModels').append(icon('right', 13));
 
 // ---- Header ------------------------------------------------------------------------------------
+// The line under the title: the folder and, in a project, its shared memory.
+const memoryOpen = h('button', { type: 'button', id: 'memoryOpen', hidden: true, 'aria-haspopup': 'dialog',
+  onclick: () => { const project = ctx.liveProject(ctx.current()); if (project) ctx.memoryView.open(project, memoryOpen); } }, icon('memory', 15), h('span', { text: 'Memory' }));
+const contextLine = h('div', { class: 'contextLine' });
+$('#location').before(contextLine);
+contextLine.append($('#location'), h('span', { class: 'contextDot', 'aria-hidden': 'true', text: '·' }), memoryOpen);
 let headKey = '';
 function drawHead(s) {
   const conv = ctx.current();
@@ -251,7 +262,7 @@ function drawHead(s) {
     fill(connection, retrying && [icon('restore', 15), 'Reconnecting…']);
   }
   const servers = conv ? conv.servers || [] : [];
-  const key = JSON.stringify([conv && [conv.id, conv.title, conv.project, conv.archived, conv.bypass, servers, conv.via], s.servers.map((x) => [x.name, x.jump]), status, retrying, ctx.categoryName(), ctx.inFiles()]);
+  const key = JSON.stringify([conv && [conv.id, conv.title, conv.project, !!conv.projectDetached, conv.archived, conv.bypass, servers, conv.via], s.servers.map((x) => [x.name, x.jump]), status, retrying, ctx.categoryName(), ctx.inFiles()]);
   if (key === headKey) return;
   headKey = key;
   const title = conv ? conv.title || 'New conversation' : 'New conversation';
@@ -259,9 +270,13 @@ function drawHead(s) {
   $('#chat h1').title = (conv?.archived ? 'Archived · ' : '') + title;
   more.hidden = !conv;
   const loc = $('#location');
-  fill(loc, icon('folder', 15), h('span', { class: 'cut', text: ctx.folderName(conv) }));
-  loc.title = 'Open files in ' + ctx.folderName(conv);
+  const detached = !!conv?.projectDetached, project = ctx.liveProject(conv);
+  fill(loc, icon('folder', 15), h('span', { class: 'cut', text: ctx.folderName(conv) }), detached && h('span', { class: 'gone', text: '(removed)' }));
+  loc.title = detached ? `${ctx.folderName(conv)} (removed). Open Files to see your projects and Trash.` : 'Open files in ' + ctx.folderName(conv);
   loc.setAttribute('aria-label', loc.title);
+  memoryOpen.hidden = !project;
+  memoryOpen.title = project ? 'Memory for ' + project : '';
+  memoryOpen.setAttribute('aria-label', memoryOpen.title);
   const currentStatus = $('.headstatus');
   currentStatus.textContent = retrying && status === 'Ready' ? '' : status;
   currentStatus.classList.toggle('liveChat', !!pending || !!writing.length || !!conv?.busy);
@@ -520,7 +535,7 @@ $('#new').onclick = () => {
   const conv = ctx.current();
   const shared = client.state.projects;
   const sel = h('select', { id: 'projectChoice' }, h('option', { value: '', text: 'Own folder' }),
-    h('optgroup', { label: 'Shared projects' }, shared.map((p) => h('option', { value: p.name, selected: !!(conv && p.name === conv.project), text: p.name }))));
+    h('optgroup', { label: 'Shared projects' }, shared.map((p) => h('option', { value: p.name, selected: p.name === ctx.liveProject(conv), text: p.name }))));
   const hint = h('p', { id: 'folderHint' });
   const choice = ctx.team.chooser(ctx.models.creation());
   form('New conversation', [h('label', { for: 'projectChoice', text: ctx.categoryName() + ' · Folder' }), sel, hint, choice.nodes], 'Start conversation', async () => {
@@ -533,7 +548,7 @@ $('#new').onclick = () => {
     goChat();
     setTimeout(() => input.focus());
   });
-  sel.onchange = () => { hint.textContent = sel.value ? 'All conversations in this project share its files.' : 'Start with an empty folder just for this conversation.'; };
+  sel.onchange = () => { hint.textContent = sel.value ? 'All conversations in this project share its files and memory. Shared memory entries go to every AI you work with here.' : 'Start with an empty folder just for this conversation.'; };
   sel.onchange();
 };
 

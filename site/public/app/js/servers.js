@@ -360,7 +360,7 @@ export default function servers(ctx) {
     if (!server) return;
     const copy = action === 'copy';
     const project = ctx.folderName(c), root = ctx.folderPath(c);
-    const files = copy && !incoming ? await projectFiles(root) : [];
+    const files = copy && !incoming && root ? await projectFiles(root) : [];
     const agent = agentName();
     const target = [h('label', { for: 'remoteHost', text: 'Server' }), h('select', { id: 'remoteHost' },
       servers.map((s, i) => h('option', { value: String(i), selected: index === i, text: s.name + ' · ' + address(s) })))];

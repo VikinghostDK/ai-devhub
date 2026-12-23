@@ -137,6 +137,7 @@ export interface Conversation {
   members: Member[];                // team mode: members[0] leads; [] unless mode is team. participants is derived from it then, for older readers
   archived: boolean; createdAt: number; updatedAt: number; busy: boolean;
   project: string | null;           // name of a folder in projects/; null: the conversation has its own folder
+  projectDetached?: true;           // only when that project is in the trash or its folder is gone, even if a new project has the name; else absent
   bypass: boolean;                  // off for every new conversation
   servers: string[];                // names of connected servers; [] for every new conversation
   via: string[];                    // jump servers those go through: the AI can sign in to them as well, so they are always shown
@@ -152,6 +153,9 @@ export interface Server {
   state: 'new' | 'unconfirmed' | 'ready' | 'failed'; detail: string | null;
 }
 export interface Project { name: string; updatedAt: number; conversations: number }
+// Project memory: written by the person only; the enabled entries go to every AI in this project's conversations.
+export interface MemoryEntry { id: string; kind: 'instruction' | 'decision' | 'note'; text: string; enabled: boolean } // id: a UUID made by the client
+export interface ProjectMemory { revision: string; entries: MemoryEntry[] }   // in the person's order; revision is opaque
 // Files. A path is relative, with "/" between parts and no leading slash: "projects/<name>/…" or "conversations/<id>/…".
 export interface FsEntry {
   name: string; path: string; label: string | null;   // label: the conversation's title, for folders in conversations/
@@ -255,6 +259,10 @@ export type StreamEvent =
    Projects and files (every path is checked after resolving links; outside projects/ and conversations/ is 403)
    GET    /projects                    {projects: Project[]};   POST /projects {name} -> Project
    PATCH  /projects/:name              {name} -> Project; its conversations follow;   DELETE /projects/:name  204: to the trash; 409 busy
+   GET    /projects/:name/memory       ProjectMemory; a new project's is empty
+   PUT    /projects/:name/memory       {revision, entries} replaces all of it -> ProjectMemory; 409 stale_memory when the revision is not the current one
+                                      (it changes on every write, rename, and when the project is made or restored). At most 40 entries, each text
+                                      1 to 2,000 characters trimmed, 12,000 in all. Counts from the next message; allowed while an AI works.
    GET    /fs?path=                    {path, entries: FsEntry[]}; "" lists projects and conversations
    GET    /fs/file?path=&download=0    the file, with Range; safe types inline, everything else as a download
    GET    /fs/text?path=               {text, version, truncated}; UTF-8 text up to 2 MB

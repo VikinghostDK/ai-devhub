@@ -15,6 +15,7 @@ export function createFs(root) {
   fs.mkdirSync(trashDir, { recursive: true });
   const trash = [];
   const pieces = new Map();
+  const memory = new Map(); // project name -> {revision, entries}
 
   class Refused extends Error { constructor(status, code, msg) { super(msg); this.status = status; this.code = code; } }
   function resolve(rel, { top = true } = {}) {
@@ -109,6 +110,17 @@ export function createFs(root) {
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody() : null;
       log({ method: req.method, url: req.url, headers: req.headers, body });
       const key = `${req.method} ${p}`;
+      const mm = /^\/projects\/([^/]+)\/memory$/.exec(p);
+      if (mm) {
+        const name = decodeURIComponent(mm[1]);
+        if (!fs.existsSync(resolve('projects/' + name, { top: false }))) throw new Refused(404, 'not_found', 'No such project.');
+        if (!memory.has(name)) memory.set(name, { revision: crypto.randomUUID(), entries: [] });
+        if (req.method === 'PUT') {
+          if (body.revision !== memory.get(name).revision) throw new Refused(409, 'stale_memory', 'The project memory changed.');
+          memory.set(name, { revision: crypto.randomUUID(), entries: body.entries });
+        }
+        json(res, 200, memory.get(name)); return true;
+      }
       if (p.startsWith('/projects/')) {
         const name = decodeURIComponent(p.slice(10));
         const abs = resolve('projects/' + name, { top: false });
