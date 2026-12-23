@@ -316,6 +316,21 @@ const server = http.createServer(async (req, res) => {
     case 'POST /conversations/:/stop':
       for (const m of e.messages) if (m.status === 'running') m.finish('stopped');
       return json(res, 202, {});
+    // One answer "m1" with one changed file; an undo needs its token and works once.
+    case 'GET /conversations/:/changes':
+    case 'GET /conversations/:/changes/:':
+    case 'POST /conversations/:/changes/:/undo': {
+      const file = { path: 'src/a b.txt', status: 'modified', member: null, additions: 1, deletions: 1, binary: false, restored: !!e.restored };
+      if (p.length === 3) return json(res, 200, { reviews: [{ messageId: 'm1', branch: 'main', partial: false, remote: false, files: [file] }] });
+      const path = req.method === 'GET' ? url.searchParams.get('path') : body.path;
+      if (p[3] !== 'm1' || path !== file.path) return fail(res, 404, 'not_found', 'That file is not in this review.');
+      if (req.method === 'GET') {
+        return json(res, 200, { file, before: 'one\n', after: 'two\n', canUndo: !e.restored, reason: e.restored ? 'This change was already undone.' : null, token: e.restored ? null : 'tok' });
+      }
+      if (e.restored || body.token !== 'tok') return fail(res, 409, 'stale', 'This preview is out of date.');
+      e.restored = true;
+      return json(res, 200, { ok: true });
+    }
     case 'GET /conversations/:/events': {
       const after = Number(url.searchParams.get('after') ?? req.headers['last-event-id'] ?? 0) || 0;
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });

@@ -6,6 +6,8 @@ import type {
   Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProjectMemory, ProviderId, ProviderStatus,
   ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
 } from './contract.ts';
+import { Changes, looksRemote } from './changes.ts';
+import type { PendingReview } from './changes.ts';
 import { checkMemory, memoryText } from './memory.ts';
 import { ApiError, Files, cleanFileName, imageSize, isRaster, sniffMime } from './files.ts';
 import type { OpenedFile } from './files.ts';
@@ -95,6 +97,7 @@ interface Run {
   memory: string;               // the project's memory as it was when the message was sent: the same for every turn; '' without
 }
 export const MAX_ASKS = 6;      // per lead turn
+const MAX_LISTED = 20_000;      // files listed to see what a member changed
 
 interface Turn {
   run: Run;
@@ -110,6 +113,8 @@ interface Turn {
   askTimer: ReturnType<typeof setTimeout> | null;
   askFailure: string | null;    // why an advice or a member's work is not used (too slow, out of time)
   filesBefore: Map<string, number> | null;   // a writing member: the folder's files when it started (to list what it changed)
+  filesAfter: Map<string, number> | null;    // ... and when it ended
+  review: PendingReview | null; // an outer writing turn: its folder before it started, until its changes are stored
   gotLimits: boolean;           // this turn brought the plan's limits itself
   folder: string;               // the working folder as an /fs path: one writing turn per folder at a time
   serversSeen: string;          // which servers this turn was told about
@@ -158,6 +163,7 @@ export class Engine {
   home: string;
   workDir: string;
   files: Files;
+  changes: Changes;
   servers: Servers;
   mcp: Mcp;
   signins: SignIns;
@@ -204,6 +210,7 @@ export class Engine {
       home: o.home, store: o.store, isBusy: (key) => this.writers.has(key), now: o.now,
       onProjectRestored: (trashId, name) => this.projectRestored(trashId, name),
     });
+    this.changes = new Changes(this.files, o.store, o.now ?? Date.now);
     this.imageRoots = o.imageRoots ?? [];
     this.servers = new Servers({ store: o.store, home: o.home, category: o.category, allowCmd: o.allowCmd, resolve: o.resolveHost, now: o.now });
     // http and home-network addresses only where the firewall was opened for a server of this category.
@@ -241,6 +248,7 @@ export class Engine {
     mkdirSync(this.workDir, { recursive: true, mode: 0o700 });
     this.recover();
     try { this.sweepStaging(); } catch { /* next time */ }
+    try { this.changes.prune(); } catch { /* after the next answer */ }
   }
 
   // Running and queued messages become interrupted, pending approvals expired. Nothing is replayed.
@@ -705,6 +713,48 @@ export class Engine {
     };
   }
 
+  // ---- what answers changed (changes.ts) --------------------------------------------------------
+  private changesBusy(c: Conversation): boolean {
+    return this.runs.has(c.id) || this.writers.has(this.rootKey(c)) || (!!c.project && this.projectBusy(c.project));
+  }
+
+  listChanges(id: string) {
+    this.getConversation(id);
+    return this.changes.list(id);
+  }
+
+  changeDetail(id: string, messageId: string, path: unknown) {
+    const c = this.getConversation(id);
+    const blocked = this.detached(c) ? 'The project of this conversation is not there now.'
+      : this.changesBusy(c) ? 'An AI is working in this folder. Try again when it is done.' : null;
+    return this.changes.detail(id, messageId, path, this.rootKey(c), blocked);
+  }
+
+  undoChange(id: string, messageId: string, body: any) {
+    const c = this.getConversation(id);
+    if (this.shuttingDown) throw new ApiError(503, 'shutting_down', 'The runner is shutting down.');
+    if (this.detached(c)) throw this.noProject(c);
+    if (this.changesBusy(c)) throw new ApiError(409, 'busy', 'An AI is working in this folder. Try again when it is done.');
+    return this.changes.undo(id, messageId, body, this.rootKey(c));
+  }
+
+  // The turn's folder is free of any writer now: what it and the members it gave work to changed is stored.
+  private completeReview(turn: Turn): void {
+    const review = turn.review;
+    if (!review) return;
+    turn.review = null;
+    try {
+      const group = turn.run.group;
+      const tools = this.store.listMessages(turn.convId)
+        .filter((m) => m.id === turn.messageId || (group && m.group === group && (m.part === 'work' || m.part === 'advice')))
+        .flatMap((m) => m.tools);
+      this.changes.complete(review, {
+        conversationId: turn.convId, messageId: turn.messageId, member: turn.step.member?.name ?? null,
+        remote: looksRemote(tools, turn.serverNames.length > 0),
+      });
+    } catch (err) { console.error(`the review of ${turn.messageId} failed: ${(err as Error)?.name}`); }
+  }
+
   // ---- projects -------------------------------------------------------------------------------
   // A conversation whose project is in the trash (or whose folder is gone) cannot run until it moves.
   detached(c: Pick<Conversation, 'id' | 'project'>): boolean {
@@ -1149,7 +1199,7 @@ export class Engine {
       let names: import('node:fs').Dirent[];
       try { names = readdirSync(d, { withFileTypes: true }); } catch { return; }
       for (const e of names) {
-        if (out.size >= 20_000) return;
+        if (out.size >= MAX_LISTED) return;
         if (e.name === '.git' || e.name === 'node_modules') continue;
         const p = join(d, e.name);
         const r = rel ? `${rel}/${e.name}` : e.name;
@@ -1176,7 +1226,7 @@ export class Engine {
       const lead = run.current;
       if (lead && lead.state === 'running' && lead.step.writable && !this.writers.has(lead.folder)) this.writers.set(lead.folder, lead);
       if (w.filesBefore) {
-        const after = this.folderFiles(this.rootDir(this.store.getConversation(run.convId)!));
+        const after = w.filesAfter ?? this.folderFiles(this.rootDir(this.store.getConversation(run.convId)!));
         for (const [f, t] of after) if (w.filesBefore.get(f) !== t) changed.push(f);
         for (const f of w.filesBefore.keys()) if (!after.has(f)) changed.push(`${f} (removed)`);
         changed = changed.sort().slice(0, 200);
@@ -1260,7 +1310,7 @@ export class Engine {
     const ended = new Promise<void>((r) => { markEnded = r; });
     return {
       run, convId: run.convId, role: o.role, beforeN: o.beforeN ?? null, revGiven: o.revGiven ?? msg.n, noBypass: !!o.noBypass,
-      colleagues: o.colleagues ?? [], asks: 0, parent: o.parent ?? null, askId: o.askId ?? null, askTimer: null, askFailure: null, filesBefore: null, gotLimits: false,
+      colleagues: o.colleagues ?? [], asks: 0, parent: o.parent ?? null, askId: o.askId ?? null, askTimer: null, askFailure: null, filesBefore: null, filesAfter: null, review: null, gotLimits: false,
       folder: this.rootKey(this.store.getConversation(run.convId)!), messageId: msg.id, n: msg.n,
       step, state: 'queued', attempt: 0, handle: null, serversSeen: '[]', folderNoted: false, mcp: [], notes: [], skillsDir: null, serverNames: [],
       stopRequested: false, buf: { text: '', thinking: '' }, timer: null, lastFlush: 0, ended, markEnded,
@@ -1313,6 +1363,8 @@ export class Engine {
       }
       if (turn.state !== 'running' || turn.handle) return;
       if (turn.stopRequested) { this.finish(turn, { status: 'stopped' }); return; }
+      // Attachments are in place and nothing has run yet. A member's work belongs to its lead's review.
+      if (turn.step.writable && turn.role !== 'work') turn.review = this.changes.begin(turn.folder);
       this.launch(turn, false);
     });
   }
@@ -1761,7 +1813,20 @@ export class Engine {
       this.publishMessage(turn.messageId, true);
     });
     if (wasRunning && (turn as any).slot !== false) this.active--;
-    if (this.writers.get(turn.folder) === turn) this.writers.delete(turn.folder);
+    if (this.writers.get(turn.folder) === turn) {
+      // The review is stored before the folder is free. A lead that ends while a member still writes has lent its
+      // lock: then the member's end completes the lead's review.
+      const outer = turn.role === 'work' && turn.parent ? turn.parent : turn;
+      if (outer !== turn && turn.filesBefore) {
+        turn.filesAfter = this.folderFiles(this.files.absRoot(turn.folder));
+        if (outer.review) {
+          this.changes.noteWork(outer.review, turn.step.member?.name ?? null, turn.filesBefore, turn.filesAfter,
+            turn.filesBefore.size < MAX_LISTED && turn.filesAfter.size < MAX_LISTED);
+        }
+      }
+      if (outer.state === 'ended') this.completeReview(outer);
+      this.writers.delete(turn.folder);
+    }
     turn.markEnded();
     const run = turn.run;
     if (run.extras.has(turn)) {

@@ -202,6 +202,18 @@ test('project routes: a long Unicode name fits when encoded, up to one folder na
     }
 });
 
+test('review changes: list, one file by relative path, undo; nothing else', function () {
+    $base = 'conversations/c_1/changes';
+    eq(['kind' => 'json', 'path' => "/$base", 'query' => []], aiws_route('GET', $base));
+    eq(['kind' => 'json', 'path' => "/$base/m-1", 'query' => ['path']], aiws_route('GET', "$base/m-1"));
+    eq(['kind' => 'json', 'path' => "/$base/m-1/undo", 'query' => []], aiws_route('POST', "$base/m-1/undo"));
+    foreach ([['POST', $base], ['DELETE', $base], ['POST', "$base/m-1"], ['GET', "$base/m-1/undo"]] as [$m, $p]) eq(405, aiws_route($m, $p)['error'] ?? null, "$m $p");
+    foreach (["$base/", "$base/a%2Fb", "$base/../x", "$base/m-1/other", "$base/m-1/undo/x", "$base/" . str_repeat('a', 65)] as $p) eq(404, aiws_route('GET', $p)['error'] ?? null, $p);
+    eq('path=src%2Fa+b.txt', aiws_route_query("/$base/m-1", ['path' => 'src/a b.txt', 'x' => '1']));
+    eq('', aiws_route_query("/$base/m-1/undo", ['path' => 'a']), 'undo takes its path from the body only');
+    foreach (['../x', '/etc/passwd', "a\0b", 'a//b', ['a']] as $bad) throws(fn() => aiws_route_query("/$base/m-1", ['path' => $bad]), AiwsHttpError::class);
+});
+
 test('a skill file for review: the skill name and one relative path, nothing else', function () {
     eq('json', aiws_route('GET', 'skills/notes/file')['kind']);
     eq(405, aiws_route('PUT', 'skills/notes/file')['error']);

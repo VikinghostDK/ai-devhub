@@ -190,6 +190,27 @@ export interface Approval {
   // too long to show (over 64 KB) is refused by the adapter, never cut.
   state: 'pending' | 'allowed' | 'refused' | 'expired'; createdAt: number;
 }
+// What one answer changed in its working folder, the work it handed to team members included.
+export interface FileSummary {
+  path: string;                     // relative to the working folder
+  status: 'added' | 'modified' | 'deleted';
+  member: string | null;            // team mode: the name of the member who changed it; null when unknown or more than one
+  additions: number | null; deletions: number | null;   // lines; null for a binary, omitted or complex change
+  binary: boolean; restored: boolean;                   // restored: undone from the page
+}
+export interface Review {
+  messageId: string;                // the answer
+  branch: string | null;            // from .git/HEAD when the answer ended
+  partial: boolean;                 // something was left out: limits, secrets, generated folders, links
+  remote: boolean;                  // it used ssh or tools that may act elsewhere; that is not in files and cannot be undone here
+  files: FileSummary[];
+}
+export interface ChangeDetail {
+  file: FileSummary;
+  before: string | null; after: string | null;          // null: not there on that side, binary or omitted
+  canUndo: boolean; reason: string | null;              // reason: why not, in plain words
+  token: string | null;                                 // for the undo of exactly this preview
+}
 // GET /conversations/:id. Load this, then open the stream with ?after=<cursor>.
 export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number }
 
@@ -225,6 +246,9 @@ export type StreamEvent =
    POST   /conversations/:id/messages  {text, files?: string[], image?: 'chatgpt'|'gemini'} -> 202 {message}; 409 while busy
    POST   /conversations/:id/stop      202
    POST   /conversations/:id/files     raw body, headers Content-Type and X-Filename (URI-encoded) -> FileRef; max 50 MB
+   GET    /conversations/:id/changes   {reviews: Review[]}, oldest first; answers that changed nothing are not listed
+   GET    /conversations/:id/changes/:messageId?path=   ChangeDetail of one file
+   POST   /conversations/:id/changes/:messageId/undo    {path, token} -> {ok:true}; 409 stale when the file is not as the answer left it, 409 busy while an AI works there
    GET    /files/:id                   the file
    POST   /approvals/:id               {allow:boolean} -> Approval; 409 unless pending
    GET    /conversations/:id/events    the stream; ?after=<seq> or Last-Event-ID. The runner ends each stream after 60 s; the browser comes back with its cursor, and is checked again

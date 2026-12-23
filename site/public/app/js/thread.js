@@ -215,7 +215,8 @@ export default function thread(ctx) {
         h('strong', { text: 'Changed files' }), m.changed.map(path => h('div', { text: path }))));
       return h('article', { class: 'assignment', 'data-id': m.id, 'data-part': 'work' },
         h('details', { 'data-run': 'assignment', open: teamView || m.status === 'running' }, label, copy),
-        !teamView && approvals.filter(a => a.state === 'pending').map(a => commandCard(a, conv, speaker)));
+        !teamView && approvals.filter(a => a.state === 'pending').map(a => commandCard(a, conv, speaker)),
+        ctx.changes?.row(m.id));
     }
     const attrs = { class: 'speaker s' + i, 'data-id': m.id, 'data-part': m.part };
     if (i === 3) {
@@ -224,7 +225,7 @@ export default function thread(ctx) {
         photos.length > 0 && h('div', { class: 'sentPictures' }, photos.map(f => picture(f))),
         h('div', { class: 'userBubble' }, by, copy));
     }
-    return h('article', attrs, by, copy);
+    return h('article', attrs, by, copy, ctx.changes?.row(m.id));
   }
 
   const keyOf = (m, approvals, servers) => [m.part, m.group, m.author, m.status, m.text.length, m.thinking.length, m.model, m.note, JSON.stringify(m.files),
@@ -621,7 +622,7 @@ export default function thread(ctx) {
         const title = leads ? 'Lead' : job?.title;
         role = old?.role ?? (title && title !== speaker ? title : '');
       }
-      const key = keyOf(m, approvals, servers) + '|' + teamView + '|' + role + '|' + job?.writes;
+      const key = keyOf(m, approvals, servers) + '|' + teamView + '|' + role + '|' + job?.writes + '|' + (ctx.changes?.key(m.id) || '');
       if (old && old.key === key) return;
       // A streaming answer is redrawn at most every 60 to 400 ms, more rarely the longer it is.
       if (old && !force && m.status === 'running' && old.status === 'running') {
@@ -635,6 +636,9 @@ export default function thread(ctx) {
         const vote = old.node.contains(document.activeElement) && document.activeElement.dataset.vote && document.activeElement.dataset;
         if (vote) restore.push(() => [...node.querySelectorAll('[data-vote]')].find(b =>
           b.dataset.id === vote.id && b.dataset.vote === vote.vote)?.focus({ preventScroll: true }));
+        if (old.node.contains(document.activeElement) && document.activeElement.dataset.review) {
+          restore.push(() => node.querySelector('[data-review]')?.focus({ preventScroll: true }));
+        }
         for (const before of old.node.querySelectorAll('[data-run]')) {
           const after = runs.find((r) => r.dataset.run === before.dataset.run);
           if (!after) continue;

@@ -94,6 +94,32 @@ test('create, list, search, patch, send, stop, delete: the whole round trip', fu
     eq(404, $b->get("/api/personal/conversations/{$conv['id']}")['status']);
 });
 
+test('review changes: list, one file, undo with the CSRF token, a stale undo passes through as 409', function () {
+    if (!mock_only('a scripted review')) return;
+    $b = signed_in();
+    $csrf = $b->csrf();
+    $conv = json_decode($b->write('POST', '/api/personal/conversations', ['title' => 'Changes'], $csrf)['body'], true);
+    $base = "/api/personal/conversations/{$conv['id']}/changes";
+    $r = $b->get($base);
+    eq(200, $r['status']);
+    eq('src/a b.txt', json_decode($r['body'], true)['reviews'][0]['files'][0]['path']);
+    $r = $b->get("$base/m1?path=" . rawurlencode('src/a b.txt') . '&evil=1');
+    eq(200, $r['status']);
+    $detail = json_decode($r['body'], true);
+    eq(['one' . "\n", 'two' . "\n", true], [$detail['before'], $detail['after'], $detail['canUndo']]);
+    $log = h_runner_log('personal');
+    eq("/conversations/{$conv['id']}/changes/m1?path=src%2Fa+b.txt", end($log)['url'], 'only path reaches the runner');
+    eq(400, $b->get("$base/m1?path=" . rawurlencode('../secret'))['status']);
+    $undo = ['path' => 'src/a b.txt', 'token' => $detail['token']];
+    $before = count(h_runner_log('personal'));
+    eq(403, $b->request('POST', "$base/m1/undo", ['body' => json_encode($undo), 'headers' => ['Content-Type: application/json']])['status']);
+    eq($before, count(h_runner_log('personal')), 'without the token the runner hears nothing');
+    $r = $b->write('POST', "$base/m1/undo", $undo, $csrf);
+    eq([200, ['ok' => true]], [$r['status'], json_decode($r['body'], true)]);
+    $r = $b->write('POST', "$base/m1/undo", $undo, $csrf);
+    eq([409, 'stale'], [$r['status'], json_decode($r['body'], true)['error']['code']]);
+});
+
 test('the runner never sees cookies or the CSRF token', function () {
     if (!mock_only('headers the runner received')) return;
     $b = signed_in();

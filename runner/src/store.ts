@@ -4,10 +4,10 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type {
-  Approval, Conversation, FileRef, McpServer, Member, MemoryEntry, Message, Mode, Participant, ProjectMemory, ProviderId, Role, Team, ToolRun,
+  Approval, Conversation, FileRef, FileSummary, McpServer, Member, MemoryEntry, Message, Mode, Participant, ProjectMemory, ProviderId, Role, Team, ToolRun,
 } from './contract.ts';
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 export interface StoredEvent { seq: number; conversationId: string; messageId: string | null; event: string; data: unknown }
 // root: the folder the file lives in, as an /fs path: "projects/<name>" or "conversations/<id>".
@@ -26,6 +26,11 @@ export interface StoredServer {
   state: 'new' | 'unconfirmed' | 'ready' | 'failed'; detail: string | null; address: string | null; opened: string | null;
   opening?: string | null;     // opened for a check that is still running
   createdAt: number;
+}
+// One file of a review. mode: its permissions before; state: what the file was right after the turn (JSON), null when deleted.
+export interface StoredChange extends FileSummary { before: string | null; after: string | null; mode: number | null; state: string | null }
+export interface StoredReview {
+  messageId: string; conversationId: string; folder: string; branch: string | null; partial: boolean; remote: boolean; createdAt: number;
 }
 
 type Row = Record<string, any>;
@@ -171,7 +176,24 @@ const SCHEMA_V12 = `
   CREATE TABLE project_memory (owner TEXT PRIMARY KEY, revision TEXT NOT NULL, entries TEXT NOT NULL)
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12]; // MIGRATIONS[i] takes a database from version i to i + 1
+// Version 13: what each answer changed (changes.ts). folder: the working folder's device and inode, so that an undo
+// never lands in another folder; bytes: the text stored, for the limit on all of it. Gone with the message.
+const SCHEMA_V13 = `
+  CREATE TABLE reviews (
+    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL, branch TEXT, partial INTEGER NOT NULL, remote INTEGER NOT NULL,
+    bytes INTEGER NOT NULL, created_at INTEGER NOT NULL);
+  CREATE INDEX reviews_conv ON reviews(conversation_id, created_at);
+  CREATE TABLE review_files (
+    message_id TEXT NOT NULL REFERENCES reviews(message_id) ON DELETE CASCADE,
+    path TEXT NOT NULL, status TEXT NOT NULL, member TEXT, additions INTEGER, deletions INTEGER,
+    is_binary INTEGER NOT NULL, restored INTEGER NOT NULL DEFAULT 0,
+    text_before TEXT, text_after TEXT, mode INTEGER, state TEXT,
+    PRIMARY KEY (message_id, path))
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13]; // MIGRATIONS[i] takes a database from version i to i + 1
 
 export class Store {
   db: DatabaseSync;
@@ -576,6 +598,82 @@ export class Store {
 
   fileNameTaken(root: string, name: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM files WHERE root = ? AND name = ? COLLATE NOCASE').get(root, name);
+  }
+
+  // ---- reviews of changes (changes.ts) --------------------------------------------------------
+  insertReview(r: StoredReview & { files: StoredChange[] }): void {
+    const bytes = r.files.reduce((n, f) => n + Buffer.byteLength(f.before ?? '') + Buffer.byteLength(f.after ?? ''), 0);
+    this.tx(() => {
+      this.db.prepare('INSERT INTO reviews (message_id, conversation_id, folder, branch, partial, remote, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(r.messageId, r.conversationId, r.folder, r.branch, r.partial ? 1 : 0, r.remote ? 1 : 0, bytes, r.createdAt);
+      const add = this.db.prepare(`INSERT INTO review_files (message_id, path, status, member, additions, deletions, is_binary, restored, text_before, text_after, mode, state)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const f of r.files) {
+        add.run(r.messageId, f.path, f.status, f.member, f.additions, f.deletions, f.binary ? 1 : 0, f.restored ? 1 : 0, f.before, f.after, f.mode, f.state);
+      }
+    });
+  }
+
+  private toFileSummary(r: Row): FileSummary {
+    return {
+      path: r.path, status: r.status, member: r.member ?? null, additions: r.additions ?? null, deletions: r.deletions ?? null,
+      binary: !!r.is_binary, restored: !!r.restored,
+    };
+  }
+
+  listReviews(conversationId: string): (StoredReview & { files: FileSummary[] })[] {
+    const files = this.db.prepare('SELECT path, status, member, additions, deletions, is_binary, restored FROM review_files WHERE message_id = ? ORDER BY path');
+    return (this.db.prepare('SELECT * FROM reviews WHERE conversation_id = ? ORDER BY created_at, rowid').all(conversationId) as Row[]).map((r) => ({
+      messageId: r.message_id, conversationId: r.conversation_id, folder: r.folder, branch: r.branch ?? null, partial: !!r.partial,
+      remote: !!r.remote, createdAt: Number(r.created_at), files: (files.all(r.message_id) as Row[]).map((f) => this.toFileSummary(f)),
+    }));
+  }
+
+  getChange(conversationId: string, messageId: string, path: string): { file: StoredChange; folder: string } | null {
+    const r = this.db.prepare(`SELECT f.*, r.folder FROM review_files f JOIN reviews r ON r.message_id = f.message_id
+      WHERE r.conversation_id = ? AND r.message_id = ? AND f.path = ?`).get(conversationId, messageId, path) as Row | undefined;
+    if (!r) return null;
+    return {
+      folder: r.folder,
+      file: { ...this.toFileSummary(r), before: r.text_before ?? null, after: r.text_after ?? null, mode: r.mode ?? null, state: r.state ?? null },
+    };
+  }
+
+  setChangeRestored(messageId: string, path: string): void {
+    this.db.prepare('UPDATE review_files SET restored = 1 WHERE message_id = ? AND path = ?').run(messageId, path);
+  }
+
+  // Changes older answers made to the same file of the same folder that left exactly this text behind, not undone yet.
+  earlierChanges(messageId: string, folder: string, path: string, text: string): { messageId: string; state: string }[] {
+    return (this.db.prepare(`SELECT f.message_id, f.state FROM review_files f JOIN reviews r ON r.message_id = f.message_id
+      JOIN reviews mine ON mine.message_id = ?
+      WHERE r.folder = ? AND r.rowid < mine.rowid AND f.path = ? AND f.restored = 0 AND f.state IS NOT NULL AND f.text_after = ?`)
+      .all(messageId, folder, path, text) as Row[]).map((r) => ({ messageId: r.message_id, state: r.state }));
+  }
+
+  setChangeState(messageId: string, path: string, state: string): void {
+    this.db.prepare('UPDATE review_files SET state = ? WHERE message_id = ? AND path = ?').run(state, messageId, path);
+  }
+
+  // Keeps the newest: by age, per conversation, in all, and by the text stored.
+  pruneReviews(o: { before: number; perConversation: number; total: number; bytes: number }): void {
+    this.tx(() => {
+      const drop = this.db.prepare('DELETE FROM reviews WHERE message_id = ?');
+      const seen = new Map<string, number>();
+      let total = 0;
+      let bytes = 0;
+      const rows = this.db.prepare('SELECT message_id, conversation_id, bytes, created_at FROM reviews ORDER BY created_at DESC, rowid DESC').all() as Row[];
+      for (const r of rows) {
+        const n = (seen.get(r.conversation_id) ?? 0) + 1;
+        if (Number(r.created_at) < o.before || n > o.perConversation || total + 1 > o.total || bytes + Number(r.bytes) > o.bytes) {
+          drop.run(r.message_id);
+          continue;
+        }
+        seen.set(r.conversation_id, n);
+        total++;
+        bytes += Number(r.bytes);
+      }
+    });
   }
 
   // ---- trash --------------------------------------------------------------------------------

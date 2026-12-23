@@ -155,5 +155,8 @@ server that holds your accounts.
   limits what they can reach; it does not vet what they do within it.
 - **Your own choices.** Bypass, the skills and MCP servers you add, and the servers you connect are your decisions.
 - **One person.** AI DevHub is built for one owner. It does not separate people from each other beyond the tabs.
+- **Change reviews keep file contents.** To show and undo what an answer changed, the runner stores the text of changed
+  files in the tab's database. Files whose names or contents look like secrets are left out, but a secret inside an
+  ordinary source file is stored like the rest of it, for up to 90 days, and is in the backups made meanwhile.
 - **Backups.** The nightly backup is not encrypted and stays on the server unless you copy it elsewhere.
 - **Plain HTTP.** Sign-in cookies need HTTPS in the browser. Use HTTPS for any use beyond a first look.

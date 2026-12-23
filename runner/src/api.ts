@@ -427,6 +427,11 @@ export function createApi(engine: Engine, o: ApiOptions) {
         if (seg[2] === 'stop' && m === 'POST') { engine.stop(id); return send(res, 202, {}); }
         if (seg[2] === 'files' && m === 'POST') return upload(req, res, id);
         if (seg[2] === 'events' && m === 'GET') return stream(req, res, id, url);
+        if (seg[2] === 'changes' && m === 'GET') return send(res, 200, engine.listChanges(id));
+      }
+      if (seg[2] === 'changes') {
+        if (seg.length === 4 && m === 'GET') return send(res, 200, engine.changeDetail(id, seg[3], url.searchParams.get('path')));
+        if (seg.length === 5 && seg[4] === 'undo' && m === 'POST') return send(res, 200, engine.undoChange(id, seg[3], await body()));
       }
     }
     if (seg[0] === 'files' && seg.length === 2 && m === 'GET') return download(res, seg[1]);

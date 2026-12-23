@@ -1270,6 +1270,92 @@ nav .signal svg{width:15px;height:15px}
 .memoryTools .search:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
 #projectMemory .search input:focus-visible{outline:none}
 
+/* Review changes: a quiet row under an answer, and the diff viewer. */
+.changeRow,#changesDialog{--added:#8ad6b6;--removed:#e39a8b}
+.changeRow{display:flex;flex-wrap:wrap;justify-content:start;gap:4px 9px;width:fit-content;max-width:100%;min-height:34px;margin-top:12px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font:var(--ui);font-size:13px;color:var(--muted);text-align:left;outline-offset:1px}
+.changeRow strong{font-weight:500;color:#d6d6da}
+.changeRow:hover strong{color:var(--ink)}
+.changeRow>svg:first-child{color:var(--accent)}
+.assignment>.changeRow{margin:8px 0 4px}
+.hasTeamRail .assignment>.changeRow{margin:0 16px 14px}
+.changeCounts{display:inline-flex;gap:7px;flex:none;font:12px/1.4 Consolas,monospace;font-variant-numeric:tabular-nums}
+.changeCounts .added{color:var(--added)}
+.changeCounts .removed{color:var(--removed)}
+.changeRestored{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:12px;color:var(--added)}
+#changesDialog{width:min(95vw,1280px);max-width:none;height:min(90dvh,920px);max-height:none;padding:0;overflow:hidden;text-align:left}
+#changesDialog[open]{display:flex;flex-direction:column}
+#changesDialog>*{flex:none}
+#changesDialog :is(button,select,.changesCode):focus-visible{outline-width:2px;outline-offset:-2px}
+.changesHead{display:flex;align-items:center;gap:10px;padding:10px 10px 4px 18px;min-width:0}
+.changesHead>svg{color:var(--accent)}
+.changesHead>.icon{margin-left:auto}
+#changesTitle{flex:none;font-size:17px;font-weight:600;letter-spacing:-.02em;color:var(--ink);outline:none}
+.changesMeta{display:flex;align-items:center;gap:12px;min-width:0;font-size:12px;color:var(--muted)}
+.changesMeta>span:first-child{flex:none}
+.changesBranch{display:flex;align-items:center;gap:5px;min-width:0;font-family:Consolas,monospace}
+.changesNotes{display:flex;flex-wrap:wrap;gap:3px 14px;padding:0 18px 11px;font-size:12px;color:var(--muted)}
+.changesWarn{display:flex;align-items:center;gap:5px;color:#e5c48c}
+#changesDialog>.changesBody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(210px,270px) minmax(0,1fr);border-block:1px solid var(--line)}
+.changesList{list-style:none;margin:0;padding:6px 0;min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;border-right:1px solid var(--line)}
+.changesList button{width:100%;justify-content:start;gap:9px;min-height:44px;padding:6px 12px 6px 10px;border-left:2px solid transparent;border-radius:0;text-align:left}
+.changesList button[aria-current=true]{background:var(--active);border-left-color:var(--accent)}
+.changeName{flex:1;min-width:0;display:flex;flex-direction:column}
+.changeName strong{font-size:13px;font-weight:600;color:var(--ink)}
+.changeName small{font-size:11.5px;color:var(--muted)}
+.changeType{flex:none;color:var(--muted)}
+.changeType[data-status=added]{color:var(--added)}
+.changeType[data-status=deleted]{color:var(--removed)}
+.changesPicker{display:none;position:relative}
+.changesPane{display:flex;flex-direction:column;min-width:0;min-height:0}
+.changesFile{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-height:40px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--block);font-size:12px;color:var(--muted)}
+.changesPath{flex:1 1 180px;min-width:0;overflow-wrap:anywhere;font:12.5px/1.45 Consolas,monospace}
+.changesPath strong{font-weight:600;color:var(--ink)}
+.changesMember{display:flex;align-items:center;gap:5px;min-width:0;overflow-wrap:anywhere}
+.changesCode{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent;background:var(--bg)}
+.changesCode table{border-spacing:0;min-width:100%;font:12.5px/20px Consolas,monospace;font-variant-numeric:tabular-nums}
+.changesCode td{padding:0;vertical-align:top;background:var(--row)}
+.changesCode tr{--row:var(--bg);--edge:#85858f}
+.changesCode tr.add{--row:color-mix(in srgb,var(--added) 11%,var(--bg));--edge:var(--added)}
+.changesCode tr.del{--row:color-mix(in srgb,var(--removed) 12%,var(--bg));--edge:var(--removed)}
+/* The numbers and the marker stay while the code scrolls sideways, so their background is opaque. */
+.changesCode :is(.num,.sign){position:sticky;z-index:1;color:var(--edge);user-select:none}
+.changesCode .num{left:0;width:48px;min-width:48px;padding-right:9px;text-align:right}
+.changesCode .num+.num{left:48px}
+.changesCode .sign{left:96px;width:20px;min-width:20px;text-align:center}
+.changesCode .line{width:100%;padding:0 18px 0 6px;white-space:pre;tab-size:4;color:#dededf}
+.changesCode .line i{color:var(--muted);font-size:11.5px;user-select:none}
+.changesCode .fold td{background:var(--block)}
+.changesCode .fold button{position:sticky;left:0;gap:7px;min-height:28px;padding:3px 14px;border-radius:0;font:12px/1.4 "Segoe UI",Arial,sans-serif;color:var(--muted)}
+.changesHint{position:sticky;left:0;width:fit-content;padding:8px 14px;font-size:12px;color:var(--muted)}
+.changesState{padding:40px 22px;text-align:center;color:var(--muted);overflow-wrap:anywhere}
+.changesState strong{font-weight:600;color:var(--ink)}
+.changesState p{margin-top:5px}
+.changesState button{margin:14px auto 0}
+.changesProblem:not(:empty){display:flex;align-items:center;gap:9px;padding:9px 18px;background:#382222;color:#ffc4b4;overflow-wrap:anywhere;max-height:20dvh;overflow:auto}
+.changesProblem span{min-width:0}
+.changesFoot{display:flex;align-items:center;gap:9px;min-height:58px;padding:10px 18px}
+.changesFoot p{flex:1;min-width:0;max-height:20dvh;overflow:auto;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
+#changesAsk{color:var(--ink)}
+.changesDanger,.changesDanger:hover:not(:disabled){flex:none;min-height:36px;padding:7px 12px;background:#ffac94;color:var(--on);font-weight:600}
+@media(max-width:700px){
+ #changesDialog{width:100%;height:calc(100dvh - 12px);margin:auto 0 0;border-width:1px 0 0;border-radius:14px 14px 0 0}
+ .changesHead{padding:6px 6px 0 14px;gap:8px}
+ .changesHead>.icon{width:44px;height:44px}
+ .changesNotes{padding:0 14px 9px}
+ #changesDialog>.changesBody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+ .changesList{display:none}
+ .changesPicker{display:block;padding:8px 12px;border-bottom:1px solid var(--line)}
+ .changesPicker select{appearance:none;width:100%;min-height:44px;padding:8px 36px 8px 12px;border:1px solid #525258;border-radius:7px;background:var(--bg);font-size:16px;text-overflow:ellipsis}
+ .changesPicker svg{position:absolute;right:24px;top:50%;translate:0 -50%;pointer-events:none;color:var(--muted)}
+ .changesCode .num{width:36px;min-width:36px;padding-right:5px;font-size:11px}
+ .changesCode .num+.num{left:36px}
+ .changesCode .sign{left:72px}
+ .changesFoot{flex-wrap:wrap;justify-content:end;padding:9px 14px max(9px,env(safe-area-inset-bottom))}
+ .changesFoot p{flex:1 0 100%}
+ .changesFoot button{min-height:44px}
+}
+@media(pointer:coarse){.changeRow,.changesCode .fold button{min-height:44px}}
+
 .fullTask>div{white-space:pre-wrap;overflow-wrap:anywhere;padding-block:6px;color:#ceced3}
 .hasTeamRail .assignment .copy .memberLog .remoteOutput{padding:10px}
 .teamCard .teamStatus{max-width:110px;white-space:normal}

@@ -13,7 +13,8 @@
 //   {{model:ID}}        report the exact model that answers; {{model:ID|note=TEXT}} says a retired one was replaced
 //   {{silent}}          answer with no text at all
 //   {{file:NAME}}       write the file NAME (text "made by <id>") in the working folder
-//   {{ask:ID:QUESTION}}  lead mode: ask the colleague ID, then say "[asked ID: answer]" (or "failed: why")
+//   {{rm:NAME}}         remove the file NAME from the working folder
+//   {{ask:ID:QUESTION}} lead mode: ask the colleague ID, then say "[asked ID: answer]" (or "failed: why")
 //   {{assign:TO:TASK}}   team mode, the lead: assign TASK to TO (member name/id or role) and wait; says "[assigned TO: result]"
 //   {{assignnw:TO:TASK}} the same without waiting; the results come at the end, each as "[follow-up TO: result]"
 //   {{assigntwo:A:B:TASK}} two waiting assignments at the same moment (as parallel tool calls), then "[assigned A: …][assigned B: …]"
@@ -26,7 +27,7 @@
 //   {{end:limit|signed_out|failed}}
 //   {{throw}}           run() throws
 // Without a text directive it answers "ok from <id>".
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   Adapter, LimitWindow, ProviderId, ProviderStatus, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
@@ -221,6 +222,7 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
             case 'model': { const [model, note] = d.arg.split('|note='); emit({ type: 'model', model, note: note ?? null }); break; }
             case 'silent': spoke = true; break;
             case 'file': writeFileSync(join(req.cwd, d.arg.replace(/[\\/]/g, '_') || 'out.txt'), `made by ${id}`); break;
+            case 'rm': rmSync(join(req.cwd, d.arg.replace(/[\\/]/g, '_')), { force: true }); break;
             case 'req':
               emit({ type: 'text', delta: JSON.stringify({ servers: req.servers, instructions: req.instructions, prompt: req.prompt, writable: req.writable, team: req.team, session: req.nativeSessionId }) });
               spoke = true;

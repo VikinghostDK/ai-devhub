@@ -33,7 +33,7 @@ and track which agent is waiting for approval.
 
 - **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
 - **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
-- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
+- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
 - **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
 - **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
@@ -244,6 +244,29 @@ Memory lives in the tab's database and follows the project when you rename, tras
 **Files**. Use **Files** for these operations because replacing folders directly on disk can leave
 old entries associated with a reused name.
 
+## Review changes and undo
+
+When an answer changes files in its local work folder, **Review changes** appears under it with the number of files
+and lines. Open it to see each file line by line. In Team mode the review sits under the lead's answer and names the
+member who changed each file, when that is certain.
+
+![Review changes showing a file list beside a line-by-line comparison](docs/screenshots/review-changes.png)
+
+**Undo file change** puts one file back to how it was just before that answer, including edits you had not committed.
+It asks first. If the file was edited after the answer, or an AI is working in the folder, undo is refused and the
+file stays as it is. When several answers changed the same file, undo the newest one first.
+
+Undo is not a backup, and it does not use Git or create commits. Know what it leaves out:
+
+- Changes on servers over SSH and through MCP tools are not included. The review says when an answer may have made any.
+- Files that usually hold secrets, such as `.env` and private keys, are never recorded or named. Generated folders
+  such as `node_modules`, `vendor`, `dist` and `build` are skipped.
+- Binary files, and files over 512 KB, are listed but cannot be undone.
+- In a very large folder a review can be incomplete. It says so.
+
+Earlier versions of your files are kept in the tab's database, so they are in its backups too. The newest 50 reviews
+per conversation are kept, for up to 90 days and 128 MB per tab. Deleting a conversation deletes its reviews.
+
 ## Files and projects
 
 Paste screenshots into the message box to compare them or ask a question. PNG, JPEG, GIF, WebP and AVIF
@@ -382,7 +405,7 @@ The [desktop sign-in page](docs/screenshots/sign-in.png) and all the screenshots
 ## Updating
 
 **Upgrading from 1.3.0 or earlier?** Finish active work and take a full backup before updating.
-Project memory upgrades each tab's database to schema 12 when its runner starts. Check that all
+Project memory and change reviews upgrade each tab's database to schema 13 when its runner starts. Check that all
 runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
 databases and files along with the old code. Preserve newer work separately before restoring.
 

@@ -7,7 +7,10 @@ All notable changes to AI DevHub are listed here, newest first. The version numb
 
 - Added project memory for instructions, decisions and notes shared across conversations and AI providers.
 - Added search, sharing controls and a way to compare conflicting edits without losing a draft.
-- Project memory upgrades the runner database to schema 12. See [Updating](README.md#updating) before upgrading.
+- Added **Review changes** under every answer that changed files in the local work folder: which files, who changed
+  them in Team mode, and a line-by-line comparison.
+- Added undo for one file at a time. It asks first, and leaves a file alone if it was edited after the answer.
+- These features upgrade the runner database to schema 13. See [Updating](README.md#updating) before upgrading.
 
 ## 1.3.0
 

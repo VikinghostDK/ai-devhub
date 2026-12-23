@@ -4,12 +4,13 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
   load('/app/js/activity.js'), load('/app/js/settings.js'), load('/app/js/connections.js'), load('/app/js/qr.js'),
   load('/js/memory.js'), load('/app/js/memoryview.js'),
+  load('/js/diff.js'), load('/app/js/changesview.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -34,7 +35,7 @@ const mode = $('.mode select'), rooms = $('#rooms');
 const defaultPlaceholder = input.placeholder;
 
 const ctx = {
-  dom, client, fm, mcp, skills, memory: memoryMod,
+  dom, client, fm, mcp, skills, memory: memoryMod, diff: diffMod,
   renderMarkdown: clientMod.renderMarkdown, isInlineImage: clientMod.isInlineImage,
   previewKind: filesMod.previewKind, highlight: threadMod.highlight, createFileManager: filesMod.createFileManager,
   skillsState: () => skills.state,
@@ -61,6 +62,7 @@ const ctx = {
 };
 ctx.ui = uiMod.default(ctx);
 const { toast, dialog, form, promptBox } = ctx.ui;
+ctx.changes = changesViewMod.default(ctx);
 ctx.thread = threadMod.default(ctx);
 ctx.models = modelsMod.default(ctx);
 ctx.servers = serversMod.default(ctx);

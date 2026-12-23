@@ -43,6 +43,9 @@ function aiws_routes(): array
         ["conversations/$id/messages", ['POST' => 'json'], []],
         ["conversations/$id/stop", ['POST' => 'json'], []],
         ["conversations/$id/files", ['POST' => 'upload'], []],
+        ["conversations/$id/changes", ['GET' => 'json'], []],            // what each answer changed in its folder
+        ["conversations/$id/changes/$id", ['GET' => 'json'], ['path']],  // one file of one answer; path is relative to the folder
+        ["conversations/$id/changes/$id/undo", ['POST' => 'json'], []],
         ["files/$id", ['GET' => 'download'], []],
         ["approvals/$id", ['POST' => 'json'], []],
         ["projects", ['GET' => 'json', 'POST' => 'json'], []],
