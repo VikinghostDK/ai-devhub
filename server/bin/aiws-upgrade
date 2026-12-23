@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Puts a new version in place, and the old one back when that fails (root).
+#   aiws-upgrade FOLDER      FOLDER: the unpacked new version. From a version without this command:
+#                            bash FOLDER/server/bin/aiws-upgrade FOLDER
+#   aiws-upgrade rollback    puts the version before the last upgrade back, with its databases. What was written since is lost
+#
+# Upgrade: refuses an older version and a busy tab; makes a backup (aiws-backup, read back); stops the runners and PHP; copies
+# /opt/aiws, the units, the nginx and PHP settings, every tab's databases and the site's to
+# /var/lib/aiws/upgrades/<time>-<old version>/ (root 0700); runs the new install.sh with no options; then every runner must
+# answer with the new version and the site must answer. Anything else puts all of the copy back and checks again.
+# Not put back: packages from apt, /etc/aiws (install.sh keeps it), the tabs' files. The 2 newest copies are kept.
+# What the page shows: /var/lib/aiws/upgrade-status.json.
+set -uo pipefail
+. "$(dirname "$(readlink -f "$0")")/aiws-backup-lib.sh"
+HERE=$(dirname "$(readlink -f "$0")")
+UPGRADES=$VAR/upgrades
+STATUS=$VAR/upgrade-status.json
+UNITS=${AIWS_SYSTEMD:-/etc/systemd/system}
+NGINX=${AIWS_NGINX:-/etc/nginx}
+POOL=${AIWS_PHP_POOL:-/etc/php/8.4/fpm/pool.d}
+SBIN=${AIWS_SBIN:-/usr/local/sbin}
+WWW=${AIWS_WWW_USER:-www-data}
+VERSION_RE='^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$'
+die() { echo "aiws-upgrade: $*" >&2; exit 1; }
+say() { printf '\n-- %s\n' "$*"; }
+[ $# -eq 1 ] && [[ $1 != -* ]] || { sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+need_root
+take_lock aiws-upgrade || die "another upgrade is running"
+
+mapfile -t TABS < <(tabs_list | cut -d' ' -f1)
+tabs_list >/dev/null || die "the list of tabs cannot be read"
+result() { # from to ok message
+  put_json "$STATUS" "$(jq -cn --arg f "$1" --arg t "$2" --arg at "$(now)" --argjson ok "$3" --arg m "$4" '{version: 1, from: $f, to: $t, at: $at, ok: $ok, message: $m}')"
+}
+state() { jq -r --arg k "$2" '.[$k] // empty' "$1/copy.json" 2>/dev/null; }
+set_state() { local j; j=$(jq -c --arg s "$2" '.state = $s' "$1/copy.json") && printf '%s\n' "$j" > "$1/copy.json.new" && mv -f "$1/copy.json.new" "$1/copy.json"; }
+copies() { find "$UPGRADES" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' 2>/dev/null | sort; }
+prune() { # the 2 newest copies stay, and besides them the newest one that was undone
+  local c n=0 u=0
+  for c in $(copies | sort -r); do
+    if [ "$(state "$UPGRADES/$c" state)" = undone ]; then u=$((u + 1)); [ "$u" -gt 1 ] || continue; else n=$((n + 1)); [ "$n" -gt 2 ] || continue; fi
+    rm -rf --one-file-system -- "${UPGRADES:?}/${c:?}"
+  done
+}
+quiet() { # no tab may be busy, and every runner answers
+  local t s
+  for t in "${TABS[@]}"; do
+    s=$(tab_state "$t")
+    case "$s" in
+      idle) ;;
+      busy) die "something is running in the tab \"$t\"; let it finish or stop it. Nothing was changed" ;;
+      *) [ "${1:-}" = any ] || die "the runner of the tab \"$t\" does not answer; put that right first (journalctl -u aiws@$t). Nothing was changed" ;;
+    esac
+  done
+}
+stop_all() {
+  local t rc=0
+  for t in "${TABS[@]}"; do $SYSTEMCTL stop "aiws@$t.service" || rc=1; done
+  $SYSTEMCTL stop "$FPM_UNIT" || rc=1
+  return $rc
+}
+
+# --- copying ---
+# The database files of a tab, read and written as the tab's user: its home is not root's to trust.
+# shellcheck disable=SC2016
+DB_TAR='set -o pipefail; cd "$1" && find data -maxdepth 2 -type f \( -name "*.db" -o -name "*.db-*" -o -name "*.sqlite" -o -name "*.sqlite-*" -o -name "*.sqlite3" -o -name "*.sqlite3-*" \) -print0 | sort -z | tar --null --no-recursion -T - -cf -'
+# shellcheck disable=SC2016
+SITE_TAR='set -o pipefail; cd "$1" && find . -maxdepth 1 -type f -name "site.sqlite*" -print0 | tar --null --no-recursion -T - -cf -'
+copy_dbs() { # folder: tab-<id>.tar for each tab, and site.tar. Everything that writes to them is stopped.
+  local t h
+  for t in "${TABS[@]}"; do
+    h="$HOMES/$AIWS_USER_PREFIX$t"
+    as_user "$AIWS_USER_PREFIX$t" bash -c "$DB_TAR" copy "$h" > "$1/tab-$t.tar" && as_user "$AIWS_USER_PREFIX$t" tar -C "$h" -df - < "$1/tab-$t.tar" || { echo "the databases of the tab \"$t\" could not be copied" >&2; return 1; }
+  done
+  as_user "$WWW" bash -c "$SITE_TAR" copy "$SITE_STATE" > "$1/site.tar" && as_user "$WWW" tar -C "$SITE_STATE" -df - < "$1/site.tar" || { echo "the site's database could not be copied" >&2; return 1; }
+}
+settings_list() { # the units (and their links and drop-ins), nginx and PHP files that install.sh writes, as paths from /
+  # Not the links that switch a single tab's units on: tabs come and go between an upgrade and a rollback.
+  { find "$UNITS" -name 'aiws*' ! -name 'aiws@?*.service' ! -name 'aiws-netns@?*.service' -prune -print
+    find "$NGINX/sites-available" "$NGINX/sites-enabled" "$NGINX/conf.d" -maxdepth 1 -name 'aiws*' 2>/dev/null
+    [ ! -f "$NGINX/nginx.conf" ] || echo "$NGINX/nginx.conf"
+    find "$POOL" -maxdepth 1 -name 'aiws*' 2>/dev/null; } | sed 's|^/||' | sort -u
+}
+copy_code() { # folder
+  cp -a "$OPT" "$1/opt" && diff -rq --no-dereference "$OPT" "$1/opt" >/dev/null || return 1
+  settings_list > "$1/settings.list" && tar -C / -T "$1/settings.list" -cf "$1/settings.tar" && tar -C / -df "$1/settings.tar" || return 1
+  $SYSTEMCTL list-units 'aiws*' --state=active --plain --no-legend 2>/dev/null | awk '$1 ~ /\.(socket|timer)$/ {print $1}' > "$1/active.list"
+}
+
+# --- putting back ---
+put_back() { # folder: every step is tried; what did not work is said, and makes it false
+  local c=$1 left=() t u h f
+  say "putting version $(state "$c" from) back"
+  stop_all || left+=("not everything could be stopped")
+  # New units go: what is there now and not in the copy.
+  while IFS= read -r f; do
+    grep -qxF -- "$f" "$c/settings.list" && continue
+    case "$f" in
+      "${UNITS#/}"/*@.*) ;;
+      "${UNITS#/}"/*.service|"${UNITS#/}"/*.socket|"${UNITS#/}"/*.timer) $SYSTEMCTL disable -q --now "$(basename "$f")" 2>/dev/null ;;
+    esac
+    rm -rf --one-file-system -- "/$f"
+  done < <(settings_list)
+  tar -C / --recursive-unlink -xpf "$c/settings.tar" && tar -C / -df "$c/settings.tar" >/dev/null || left+=("the units, nginx or PHP settings")
+  # The code: a whole copy first, then a change of names.
+  rm -rf --one-file-system -- "$OPT.back" "$OPT.failed"
+  if cp -a "$c/opt" "$OPT.back" && mv -T "$OPT" "$OPT.failed"; then
+    if mv -T "$OPT.back" "$OPT"; then rm -rf --one-file-system -- "$OPT.failed"; else mv -T "$OPT.failed" "$OPT"; left+=("the code in $OPT"); fi
+  else left+=("the code in $OPT"); fi
+  for f in "$SBIN"/aiws-* "$SBIN"/ai-login*; do if [ -L "$f" ] && [ ! -e "$f" ]; then rm -f "$f"; fi; done
+  # The databases.
+  for t in "${TABS[@]}"; do
+    [ -f "$c/tab-$t.tar" ] || { left+=("the tab \"$t\" is newer than the copy; its database is as it was"); continue; }
+    u=$AIWS_USER_PREFIX$t; h=$HOMES/$u
+    as_user "$u" find "$h/data" -maxdepth 2 -type f \( -name '*.db' -o -name '*.db-*' -o -name '*.sqlite' -o -name '*.sqlite-*' -o -name '*.sqlite3' -o -name '*.sqlite3-*' \) -delete &&
+      as_user "$u" tar -C "$h" -xpf - < "$c/tab-$t.tar" && as_user "$u" tar -C "$h" -df - < "$c/tab-$t.tar" >/dev/null || left+=("the databases of the tab \"$t\"")
+  done
+  as_user "$WWW" find "$SITE_STATE" -maxdepth 1 -type f -name 'site.sqlite*' -delete &&
+    as_user "$WWW" tar -C "$SITE_STATE" -xpf - < "$c/site.tar" && as_user "$WWW" tar -C "$SITE_STATE" -df - < "$c/site.tar" >/dev/null || left+=("the site's database")
+  # And everything runs again.
+  $SYSTEMCTL daemon-reload || left+=("systemd did not read its units again")
+  $SYSTEMCTL reload-or-restart aiws-firewall.service || left+=("the firewall")
+  while read -r f; do $SYSTEMCTL restart "$f" || left+=("$f"); done < "$c/active.list"
+  $SYSTEMCTL start "$FPM_UNIT" || left+=("PHP")
+  $SYSTEMCTL reload-or-restart nginx.service || left+=("nginx")
+  for t in "${TABS[@]}"; do $SYSTEMCTL start "aiws@$t.service" || left+=("the runner of \"$t\""); done
+  if ! check "$(state "$c" from)"; then left+=("the check afterwards: $BAD"); fi
+  [ ${#left[@]} -eq 0 ] && { echo "  version $(state "$c" from) is back and answers"; return 0; }
+  { echo "aiws-upgrade: NOT everything could be put back:"; printf '  %s\n' "${left[@]}"; echo "  The copy is in $c"; } >&2
+  return 1
+}
+check() { # version: every runner answers with it, and the site answers. Sets BAD.
+  local t v
+  BAD=
+  [ "$(version_of "$OPT")" = "$1" ] || { BAD="the code is not version $1"; return 1; }
+  for t in "${TABS[@]}"; do
+    wait_runner "$t" || { BAD="the runner of the tab \"$t\" does not answer"; return 1; }
+    # Versions before 1.8 cannot say which they are; those were stopped and started, so they run the code in place.
+    v=$(runner_get "$t" /about | jq -r '.version // empty' 2>/dev/null)
+    [ -z "$v" ] || [ "$v" = "$1" ] || { BAD="the runner of the tab \"$t\" does not answer with version $1"; return 1; }
+  done
+  site_answers || { BAD="the site does not answer"; return 1; }
+}
+
+# --- rollback ---
+if [ "$1" = rollback ]; then
+  C=
+  for c in $(copies | sort -r); do case "$(state "$UPGRADES/$c" state)" in undone) ;; done|running) C=$UPGRADES/$c; break ;; *) break ;; esac; done
+  [ -n "$C" ] || die "there is no earlier version to put back"
+  from=$(state "$C" from); to=$(state "$C" to); cur=$(version_of "$OPT")
+  # "running": an upgrade that was cut off (a power cut); either version may be in place then.
+  [ "$(state "$C" state)" = running ] || [ "$cur" = "$to" ] || die "the last copy is from before the upgrade to $to, but $cur is installed; it was not put back"
+  quiet any
+  echo "Version $from goes back in place of $cur, with the databases as they were $(state "$C" at)."
+  echo "  Every message, conversation and sign-in since then is LOST from the page. Files in projects stay as they are now."
+  ask "All tabs stop for a moment." || die "stopped; nothing was changed"
+  quiet any
+  # What is there now is kept beside the copy, in case it is needed after all.
+  now_dir="$C/replaced-$(date +%Y%m%dT%H%M%S)"
+  trap '' INT TERM HUP
+  if ! { stop_all && install -d -m 0700 "$now_dir" && copy_dbs "$now_dir"; }; then
+    for t in "${TABS[@]}"; do $SYSTEMCTL start "aiws@$t.service"; done; $SYSTEMCTL start "$FPM_UNIT"
+    die "the databases of now could not be copied first; nothing was changed"
+  fi
+  if put_back "$C"; then
+    set_state "$C" used; result "$cur" "$from" true "Version $from was put back by hand."
+    echo "The databases from before this are in $now_dir"; exit 0
+  fi
+  result "$cur" "$from" false "Version $from could not be put back whole."
+  exit 1
+fi
+
+# --- upgrade ---
+NEW=$(realpath -e -- "$1" 2>/dev/null) && [ -d "$NEW" ] || die "there is no folder $1"
+for f in server/install.sh runner/package.json runner/src/main.ts site/public/index.php; do [ -f "$NEW/$f" ] || die "$NEW is not a copy of AI DevHub ($f is missing)"; done
+case "$NEW/" in "$OPT"/*) die "give the unpacked new version, not the installed one" ;; esac
+[ -f "$OPT/runner/package.json" ] && [ -d "$AIWS_ETC" ] || die "nothing is installed here yet: run server/install.sh"
+from=$(version_of "$OPT"); to=$(version_of "$NEW")
+[[ $from =~ $VERSION_RE ]] && [[ $to =~ $VERSION_RE ]] || die "the versions cannot be read (installed \"$from\", new \"$to\")"
+[ "$(printf '%s\n%s\n' "$from" "$to" | sort -V | tail -1)" = "$to" ] || die "$to is older than the installed $from (to go back: aiws-upgrade rollback)"
+echo "AI DevHub $from -> $to"
+quiet
+site_answers || die "the site does not answer now; put that right first. Nothing was changed"
+need=$(( $(du -sb "$OPT" | cut -f1) * 3 + 2147483648 ))
+for t in "${TABS[@]}"; do n=$(find "$HOMES/$AIWS_USER_PREFIX$t/data" -maxdepth 2 -type f -printf '%s\n' 2>/dev/null | awk '{s += $1} END {printf "%.0f", s}'); need=$((need + ${n:-0})); done
+install -d -m 0700 "$UPGRADES" || die "$UPGRADES could not be made"
+[ "$(free_bytes "$UPGRADES")" -ge "$need" ] || die "an upgrade needs $(human "$need") free. Nothing was changed"
+
+say "a backup first"
+bash "$HERE/aiws-backup" || die "the backup did not succeed, so nothing was changed"
+quiet   # the backup took a while
+
+C="$UPGRADES/$(date +%Y%m%dT%H%M%S)-$from"
+stage=0
+ended() {
+  local rc=$?
+  trap '' INT TERM HUP EXIT
+  [ "$stage" != 0 ] || exit "$rc"
+  if [ "$stage" = 1 ]; then   # nothing was replaced yet
+    local t; for t in "${TABS[@]}"; do $SYSTEMCTL start "aiws@$t.service"; done; $SYSTEMCTL start "$FPM_UNIT"
+    rm -rf --one-file-system -- "$C"
+    if check "$from"; then result "$from" "$to" false "The update could not start; version $from goes on."; else result "$from" "$to" false "The update could not start, and not everything runs again."; echo "aiws-upgrade: $BAD" >&2; fi
+    exit 1
+  fi
+  echo "aiws-upgrade: the upgrade to $to failed: ${WHY:-it was interrupted}" >&2
+  if put_back "$C"; then set_state "$C" undone; prune; result "$from" "$to" false "The update to $to failed and was undone; version $from runs."
+  else result "$from" "$to" false "The update to $to failed, and version $from could not be put back whole."; fi
+  exit 1
+}
+WHY=
+trap ended EXIT
+trap 'exit 130' INT TERM HUP
+say "a copy of version $from"
+stage=1
+install -d -m 0700 "$C" && copy_code "$C" || die "the installed version could not be copied"
+stop_all || die "not everything could be stopped"
+copy_dbs "$C" || die "the databases could not be copied"
+jq -cn --arg f "$from" --arg t "$to" --arg at "$(now)" '{version: 1, from: $f, to: $t, at: $at, state: "running"}' > "$C/copy.json" && sync -f "$C" || die "the copy could not be finished"
+
+say "installing version $to"
+stage=2
+# install.sh turns the nightly program update on unless told not to: keep it as it is.
+cli=on; $SYSTEMCTL is-enabled -q aiws-cli-update.timer 2>/dev/null || cli=off
+# (Its files are for others to read too: not this script's umask and language.)
+{ umask 022; AIWS_CLI_UPDATE=$cli env -u LC_ALL bash "$NEW/server/install.sh"; } 2>&1 </dev/null | tee "$C/install.log"
+rc=("${PIPESTATUS[@]}")
+[ "${rc[0]}" = 0 ] || { WHY="install.sh ended with an error (its output is in $C/install.log)"; exit 1; }
+say "checking version $to"
+if ! check "$to"; then WHY=$BAD; exit 1; fi
+stage=0
+trap - EXIT
+set_state "$C" 'done' || echo "aiws-upgrade: $C could not be marked as finished" >&2
+result "$from" "$to" true "Version $to is installed."
+prune
+echo "  every runner and the site answer. Back to $from, if needed: aiws-upgrade rollback"
