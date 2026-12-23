@@ -52,6 +52,13 @@ function aiws_routes(): array
         // A project name is one folder name: at most 255 bytes, so 765 characters when every byte is encoded.
         ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}", ['PATCH' => 'json', 'DELETE' => 'json'], []],
         ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}/memory", ['GET' => 'json', 'PUT' => 'json'], []],
+        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}/git", ['GET' => 'json'], []],
+        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}/git/diff", ['GET' => 'json'], ['path']],   // path is relative to the project
+        ["projects/[A-Za-z0-9%._~!$&'()*+,;=@-]{1,765}/git/(?:branch|commit|push|pull|pull-request)", ['POST' => 'json'], []],
+        // The person's GitHub connection. The token in PUT passes straight through and is never logged by the site.
+        ["github", ['GET' => 'json', 'PUT' => 'json', 'DELETE' => 'json'], []],
+        ["github/clone", ['POST' => 'json'], []],
+        ["github/jobs/$id", ['GET' => 'json'], []],
         ["fs", ['GET' => 'json'], ['path']],
         ["fs/file", ['GET' => 'accel'], ['path', 'download']],
         ["fs/text", ['GET' => 'json', 'PUT' => 'json'], ['path']],
@@ -81,7 +88,7 @@ function aiws_route(string $method, string $rest): array
     foreach (aiws_routes() as [$pattern, $methods, $query]) {
         if (!preg_match('#^' . $pattern . '$#D', $rest)) continue;
         if (!isset($methods[$method])) return ['error' => 405, 'allow' => implode(', ', array_keys($methods))];
-        if (preg_match('#^projects/([^/]+)(/memory)?$#D', $rest, $m)) {
+        if (preg_match('#^projects/([^/]+)(/.+)?$#D', $rest, $m)) {
             // One project name, URI-encoded once: decoded it must be a single plain path part.
             $name = rawurldecode($m[1]);
             if (strlen($name) > 255 || !aiws_fs_path_ok($name, false) || str_contains($name, '/') || preg_match('/%[0-9A-Fa-f]{2}/', $name)) return ['error' => 404];

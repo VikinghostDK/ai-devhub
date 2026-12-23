@@ -11,6 +11,9 @@ import type { PendingReview } from './changes.ts';
 import { checkMemory, memoryText } from './memory.ts';
 import { ApiError, Files, cleanFileName, imageSize, isRaster, sniffMime } from './files.ts';
 import type { OpenedFile } from './files.ts';
+import { Git } from './git.ts';
+import { GitHub } from './github.ts';
+import { GitNet } from './git-net.ts';
 import { Mcp } from './mcp.ts';
 import type { NetPolicy } from './mcp-oauth.ts';
 import type { Launcher } from './sandbox.ts';
@@ -168,6 +171,9 @@ export class Engine {
   mcp: Mcp;
   signins: SignIns;
   skills: Skills;
+  git: Git;
+  github: GitHub;
+  gitNet: GitNet;
   uploads: ChunkedUploads;
   imageRoots: string[];
   mergeMs: number;
@@ -193,7 +199,7 @@ export class Engine {
   runs = new Map<string, Run>();
   active = 0;
   waiting: Turn[] = [];
-  writers = new Map<string, Turn>();  // working folder -> the turn writing in it
+  writers = new Map<string, Turn | null>();  // working folder -> the turn writing in it; null: the person's own git work
   subs = new Map<string, Set<Listener>>();
   liveApprovals = new Map<string, LiveApproval>();
   statusCache = new Map<ProviderId, ProviderStatus>();
@@ -230,6 +236,12 @@ export class Engine {
     });
     this.skills = new Skills({ store: o.store, home: o.home, policy, github: o.github, now: o.now });
     this.files.restoreHandlers.set('skills', (t, p) => this.skills.restoreFromTrash(t, p));
+    const hold = (project: string) => this.holdProject(project);
+    this.github = new GitHub({ home: o.home, hosts: o.github, testOrigins: o.testOrigins });
+    this.git = new Git({
+      files: this.files, web: this.github.hosts.web, hold, busy: (p) => this.projectBusy(p), identity: () => this.github.identity(),
+    });
+    this.gitNet = new GitNet({ files: this.files, git: this.git, github: this.github, hold, now: o.now });
     this.uploads = new ChunkedUploads(this.files, o.now);
     this.mergeMs = o.mergeMs ?? 60;
     this.maxTurns = o.maxTurns ?? 3;
@@ -772,6 +784,21 @@ export class Engine {
       if (c?.project === name && !this.store.projectTrash(id)) return true;
     }
     return false;
+  }
+
+  // The person's git work (git.ts) takes the folder like a writing turn does; an AI's turn waits for it meanwhile.
+  private holdProject(name: string): () => void {
+    if (this.shuttingDown) throw new ApiError(503, 'shutting_down', 'The runner is shutting down.');
+    if (this.projectBusy(name)) throw new ApiError(409, 'busy', 'This project is being worked on. Try again when that is done.');
+    const key = `projects/${name}`;
+    this.writers.set(key, null);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.writers.delete(key);
+      this.pump();
+    };
   }
 
   // Every AI with a session in this conversation learns that its folder moved: a new session for the
@@ -1919,6 +1946,7 @@ export class Engine {
 
   private async doShutdown(): Promise<void> {
     this.shuttingDown = true;
+    const gitDone = this.gitNet.close();
     this.uploads.close();
     this.servers.close();
     for (const r of this.limitsRetry.values()) if (r.timer) clearTimeout(r.timer);
@@ -1950,7 +1978,7 @@ export class Engine {
     this.closeStreams();
     // MCP checks still running end with the runner, not after it (their processes hold its folders).
     let t2: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([this.mcp.close(), new Promise<void>((r) => { t2 = setTimeout(r, this.shutdownGraceMs); })]);
+    await Promise.race([Promise.all([this.mcp.close(), gitDone]), new Promise<void>((r) => { t2 = setTimeout(r, this.shutdownGraceMs); })]);
     clearTimeout(t2);
   }
 }

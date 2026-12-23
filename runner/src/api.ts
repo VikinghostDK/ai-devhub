@@ -447,6 +447,27 @@ export function createApi(engine: Engine, o: ApiOptions) {
       if (m === 'GET') return send(res, 200, engine.projectMemory(seg[1]));
       if (m === 'PUT') return send(res, 200, engine.putProjectMemory(seg[1], await body()));
     }
+    if (seg[0] === 'projects' && seg[2] === 'git') {
+      const [, name, , action] = seg;
+      if (seg.length === 3 && m === 'GET') return send(res, 200, await engine.git.state(name));
+      if (seg.length === 4 && m === 'GET' && action === 'diff') return send(res, 200, await engine.git.diff(name, url.searchParams.get('path')));
+      if (seg.length === 4 && m === 'POST') {
+        if (action === 'branch') return send(res, 200, await engine.git.branch(name, await body()));
+        if (action === 'commit') return send(res, 200, await engine.git.commit(name, await body()));
+        if (action === 'push') return send(res, 202, await engine.gitNet.push(name, await body()));
+        if (action === 'pull') return send(res, 202, await engine.gitNet.pull(name, await body()));
+        if (action === 'pull-request') return send(res, 201, await engine.github.pullRequest(engine.git, name, await body()));
+      }
+    }
+    // The token in PUT /github is handed on and never logged: fail() logs no bodies.
+    if (seg[0] === 'github') {
+      const gh = engine.github;
+      if (seg.length === 1 && m === 'GET') return send(res, 200, gh.state());
+      if (seg.length === 1 && m === 'PUT') return send(res, 200, await gh.put(await body()));
+      if (seg.length === 1 && m === 'DELETE') { gh.forget(); return send(res, 204); }
+      if (seg.length === 2 && seg[1] === 'clone' && m === 'POST') return send(res, 202, engine.gitNet.clone(await body()));
+      if (seg.length === 3 && seg[1] === 'jobs' && m === 'GET') return send(res, 200, engine.gitNet.job(seg[2]));
+    }
     if (seg[0] === 'fs') return fsRoute(req, res, seg, url, m, body);
     if (seg[0] === 'servers') {
       const sv = engine.servers;

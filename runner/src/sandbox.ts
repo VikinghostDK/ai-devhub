@@ -22,6 +22,9 @@ export interface SandboxOptions {
   binds: Bind[];          // the CLI's state folder, sockets, helper scripts
   env: Record<string, string>; // set after the allowlist; caller decides what goes in
   gitFront?: string | null; // folder with git-front and plain-diff; default: made once per runner on Linux when git exists
+  net?: boolean;          // false: no network at all, not even this machine's (default: shared)
+  envFromProcess?: boolean; // the box takes bwrap's own environment (bwrapLauncher sets it) instead of --setenv, which any user of the
+                          // machine could read in the process list
   over?: Bind[];
   cover?: Bind[];          // read-only empty stand-ins put last over what a link in the project ends at (projectShield)          // read-only stand-ins put over parts of cwd, after it (a project's own settings folders)
 }
@@ -101,7 +104,7 @@ export function sandboxArgs(cmd: string[], o: SandboxOptions, exists: (p: string
   const cwd = abs(o.cwd, 'cwd');
   const home = abs(o.home, 'home');
   const a: string[] = [
-    '--unshare-all', '--share-net', '--die-with-parent', '--new-session',
+    '--unshare-all', ...(o.net === false ? [] : ['--share-net']), '--die-with-parent', '--new-session',
     '--cap-drop', 'ALL',
   ];
   for (const d of SYSTEM_RO) a.push('--ro-bind', d, d);
@@ -133,8 +136,10 @@ export function sandboxArgs(cmd: string[], o: SandboxOptions, exists: (p: string
     a.push('--ro-bind', abs(b.src, 'cover source'), abs(b.dest ?? b.src, 'cover target'));
   }
   a.push('--chdir', cwd);
-  a.push('--clearenv');
-  for (const [k, v] of Object.entries(sandboxEnv(o))) a.push('--setenv', k, v);
+  if (!o.envFromProcess) {
+    a.push('--clearenv');
+    for (const [k, v] of Object.entries(sandboxEnv(o))) a.push('--setenv', k, v);
+  }
   a.push('--', ...cmd);
   return a;
 }
@@ -145,7 +150,7 @@ export interface Launcher {
 }
 
 export const bwrapLauncher: Launcher = (cmd, o) =>
-  spawn(process.env.AIWS_BWRAP || 'bwrap', sandboxArgs(cmd, o), { stdio: ['pipe', 'pipe', 'pipe'], env: {} });
+  spawn(process.env.AIWS_BWRAP || 'bwrap', sandboxArgs(cmd, o), { stdio: ['pipe', 'pipe', 'pipe'], env: o.envFromProcess ? sandboxEnv(o) : {} });
 
 // For tests and the developer laptop: no box, same environment rules.
 export const directLauncher: Launcher = (cmd, o) => {

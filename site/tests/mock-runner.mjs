@@ -7,10 +7,12 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { createFs } from './mock-fs.mjs';
 import { createExtra } from './mock-extra.mjs';
+import { createGit } from './mock-git.mjs';
 
 const [socket, category, logFile] = process.argv.slice(2);
 const files_ = createFs(process.env.MOCK_FS_ROOT);
 const extra = createExtra(process.env.MOCK_MCP_AUTH, (e) => log(e));
+const git = createGit((e) => log(e));
 const keepaliveMs = Number(process.env.MOCK_KEEPALIVE_MS || 15000);
 const now = () => Math.floor(Date.now() / 1000);
 let n = 0;
@@ -135,6 +137,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://runner');
   const p = url.pathname.split('/').filter(Boolean);
   const entry = { method: req.method, url: req.url, headers: req.headers, httpVersion: req.httpVersion };
+  if (await git.handle(req, res, url, () => readJson(req))) return;
   if (await files_.handle(req, res, url, () => readJson(req), (e) => log({ ...e, httpVersion: req.httpVersion }))) return;
   const readRaw = () => new Promise((ok) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => ok(Buffer.concat(c))); });
   if (await extra.handle(req, res, url, () => readJson(req), readRaw)) return;

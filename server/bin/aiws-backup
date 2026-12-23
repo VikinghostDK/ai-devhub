@@ -2,7 +2,7 @@
 # Nightly backup, per tab (as the registry /etc/aiws/tabs.json lists them), of the runner's own data only:
 #   data/      each SQLite file dumped as SQL by the tab's own user (one read transaction, so it is
 #              consistent while the runner writes, and no root-owned -wal/-shm file is left behind),
-#              plus the other files in data/
+#              plus the other files in data/, without data/github.json (the GitHub token: after a restore, connect again)
 #   work/      the conversations' own folders
 #   projects/  the projects, without what can be rebuilt: folders named node_modules, .venv, __pycache__
 #              or .cache. Only these names: a CACHEDIR.TAG placed in a project changes nothing.
@@ -47,7 +47,8 @@ one() { # name, home, out, dump-user (empty: the user is gone, root reads the da
         if [ -n "$u" ]; then runuser -u "$u" -- sqlite3 -cmd ".timeout 10000" "$db" .dump | gzip > "$out/data/$rel.sql.gz"
         else sqlite3 -safe -readonly "$db" .dump | gzip > "$out/data/$rel.sql.gz"; fi
       done
-    tar -C "$home" --exclude='*.sqlite' --exclude='*.sqlite3' --exclude='*.db' --exclude='*-wal' --exclude='*-shm' -czf "$out/data-other.tar.gz" data
+    # Anchored: a file of that name inside a trashed project is an ordinary file.
+    tar -C "$home" --anchored --exclude='data/github.json*' --no-anchored --exclude='*.sqlite' --exclude='*.sqlite3' --exclude='*.db' --exclude='*-wal' --exclude='*-shm' -czf "$out/data-other.tar.gz" data
   fi
   for part in work projects; do
     [ -d "$home/$part" ] || continue

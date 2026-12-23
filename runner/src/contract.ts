@@ -211,6 +211,25 @@ export interface ChangeDetail {
   canUndo: boolean; reason: string | null;              // reason: why not, in plain words
   token: string | null;                                 // for the undo of exactly this preview
 }
+// Git and GitHub: used by the person only. No AI has the token, a push or a tool for any of this.
+export interface GitHubState { connected: boolean; login: string | null; name: string; email: string; expiresAt: string | null } // expiresAt: ISO 8601
+export interface GitJob { id: string; kind: 'clone' | 'push' | 'pull'; state: 'running' | 'done' | 'failed'; project: string; message: string | null }
+export interface GitFile {
+  path: string; from: string | null;                    // from: the earlier name of a renamed file
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict';
+  additions: number | null; deletions: number | null; binary: boolean;
+}
+export interface GitState {
+  repository: boolean; problem: string | null;          // repository false with a problem: there is one, but it is not used here, and why.
+                                                        // repository true with a problem: a merge or the like is not finished; writing is refused
+  branch: string | null; head: { sha: string; subject: string; at: number } | null;   // branch null: on no branch
+  remote: string | null;                                // "owner/name" from the project's own configuration: a suggestion, shown before use
+  upstream: boolean; ahead: number | null; behind: number | null;   // against the last known origin/<branch>, without asking the network
+  branches: string[]; defaultBranch: string | null;     // branches: the current one, the others here, then those only origin has
+  files: GitFile[]; truncated: boolean; busy: boolean;
+  stamp: string;                                        // opaque; changes when HEAD, the branch or a listed file changes
+}
+export interface GitDiff { file: GitFile; before: string | null; after: string | null }   // null: not there on that side, binary or too large
 // GET /conversations/:id. Load this, then open the stream with ?after=<cursor>.
 export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number }
 
@@ -287,6 +306,21 @@ export type StreamEvent =
    PUT    /projects/:name/memory       {revision, entries} replaces all of it -> ProjectMemory; 409 stale_memory when the revision is not the current one
                                       (it changes on every write, rename, and when the project is made or restored). At most 40 entries, each text
                                       1 to 2,000 characters trimmed, 12,000 in all. Counts from the next message; allowed while an AI works.
+   GitHub and Git (the site shows these to the person; no AI can call them)
+   GET    /github                     GitHubState
+   PUT    /github                     {token?, name?, email?} -> GitHubState. A new token is checked first; 400 bad_token. name/email: the commit identity,
+                                      "" for GitHub's own. The token is never returned
+   DELETE /github                     204; forgets the token, keeps the identity
+   POST   /github/clone               {repo: "owner/name" or a link, project, branch?} -> 202 GitJob; public ones work without a token
+   GET    /github/jobs/:id            GitJob; kept for an hour after its end. While a clone runs, message says what it is doing
+   GET    /projects/:name/git         GitState
+   GET    /projects/:name/git/diff?path=   GitDiff: HEAD against the work tree
+   POST   /projects/:name/git/branch  {name, create} -> GitState; 409 would_overwrite. A branch only origin has is made here from it
+   POST   /projects/:name/git/commit  {message, paths, stamp} -> GitState; exactly these paths, what else is staged stays staged. 409 stale, no_identity
+   POST   /projects/:name/git/push    {remote, branch, sha} -> 202 GitJob; exactly sha, never forced. 409 stale, not_connected
+   POST   /projects/:name/git/pull    {remote, branch} -> 202 GitJob; fast-forward only. 409 stale
+   POST   /projects/:name/git/pull-request  {remote, head, base, title, body, draft} -> 201 {number, url}; 502 github when GitHub refuses
+                                      Branch, commit, push, pull and clone hold the folder's write lock: 409 busy while an AI works there, and an AI waits meanwhile.
    GET    /fs?path=                    {path, entries: FsEntry[]}; "" lists projects and conversations
    GET    /fs/file?path=&download=0    the file, with Range; safe types inline, everything else as a download
    GET    /fs/text?path=               {text, version, truncated}; UTF-8 text up to 2 MB
