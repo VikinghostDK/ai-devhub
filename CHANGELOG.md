@@ -3,6 +3,18 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.7.0
+
+- Added the **Workspace**, a panel beside the chat with the conversation's files, changes, a page preview and command
+  output. The message box stays in use beside it. On small screens the panel covers the chat.
+- **Files** has a folder tree, line numbers and the same editor as before. A file changed by someone else is never overwritten.
+- **Preview** shows web pages from the folder at phone, tablet or full width and reloads after an answer changes files.
+  The page is kept apart from your sign-in and has no internet unless you allow it. See [Security](SECURITY.md).
+- **Output** lists the commands the AIs ran, with a filter for the ones that failed.
+- Fixed a rare mix-up where a slow answer for one file could replace a file opened after it.
+- Run the installer to update: the nginx configuration changed. Behind your own reverse proxy, also keep preview addresses
+  out of its log. See [docs/reverse-proxy.md](docs/reverse-proxy.md).
+
 ## 1.6.0
 
 - The lead of a team can hand out a whole plan. Tasks can wait for each other, and independent ones start on their own.

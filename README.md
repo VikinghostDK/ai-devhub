@@ -33,7 +33,7 @@ and track which agent is waiting for approval.
 
 - **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
 - **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
-- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Git and GitHub](#git-and-github) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
+- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Workspace](#workspace) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Git and GitHub](#git-and-github) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
 - **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
 - **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
@@ -227,6 +227,23 @@ moves to another AI unless you or the lead gives it to someone else. The offer e
 **Notifications.** Under **Account** you can choose to be told when an answer is finished or a decision is needed.
 The setting applies to this device and works while AI DevHub is open in a tab or window. Notifications show the tab
 and conversation name only. They need HTTPS and are not available in Chrome on Android.
+
+## Workspace
+
+Choose **Workspace** at the top of a conversation to open a panel beside the chat. Drag its edge to change the width.
+On small screens it covers the chat until you go back.
+
+- **Files** shows the folder as a tree. Open a file to read it, or choose **Edit** to change it. While an AI is writing in
+  the folder, files are read-only. If a file changed since you opened it, saving stops and keeps your edit.
+- **Changes** shows what an answer changed, line by line, with undo for one file at a time.
+- **Preview** shows a web page from the folder. It starts with `index.html`, at the top or in `dist`, `build`, `public` or
+  `out`. You can choose another page, a phone or tablet width, or open it in its own window.
+- **Output** lists the commands the AIs ran in this conversation and what came back.
+
+Previewed pages are closed in: they can't use your sign-in or save data in the browser, and they get files from their own
+folder only. **Allow internet** lets a page load from other sites. Server-side code does not run in the preview, so build a
+project first if it needs a build step. Never enter a password in a previewed page.
+[Security](SECURITY.md) explains the limits.
 
 ## Project memory
 

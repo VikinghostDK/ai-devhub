@@ -144,7 +144,7 @@ export default function workspacePreview(ctx, panel) {
     const on = panel.internet();
     net.setAttribute('aria-checked', String(on));
     net.title = on ? 'This page may load from and send to the internet' : 'This page only gets files from this folder';
-    const text = 'No saved data (localStorage) and no server-side code here.' + (on ? ' The page can reach the internet.' : ' No internet unless you allow it.');
+    const text = 'No saved data (localStorage) and no server-side code here.' + (on ? ' The page can reach the internet.' : ' Nothing loads from other sites unless you allow it.');
     if (limits.textContent !== text) limits.textContent = text;
   }
   function switchInternet() {
