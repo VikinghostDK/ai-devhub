@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Puts a backup back (root).
+#   aiws-restore [--dir FOLDER] list                  the days, whether each is whole, its tabs and sizes
+#   aiws-restore [--dir FOLDER] test [DAY]            unpacks every part in a throwaway folder and compares it with the day's
+#                                                     list; changes nothing
+#   aiws-restore [--dir FOLDER] tab ID [DAY] [--yes]  puts one tab back
+#   aiws-restore [--dir FOLDER] site [DAY] [--yes]    puts the site's accounts and settings back
+# DAY is like 2026-12-23; without it the newest good day is used. --dir: a folder of days from elsewhere, as
+# `aiws-offsite fetch` makes it.
+#
+# A tab: its copies are read back first, a busy tab is refused, then the runner stops, data, work and projects
+# move aside to /home/ai-<id>/before-restore-<time>/ and the copies are unpacked, all of it as the tab's own user
+# (the home is the tab's: root would follow a link put there). The runner must then answer. Any failure puts the old
+# folders back. They are never deleted: remove them yourself when the restored tab is as you want it.
+set -uo pipefail
+. "$(dirname "$(readlink -f "$0")")/aiws-backup-lib.sh"
+usage() { sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "aiws-restore: $*" >&2; exit 1; }
+YES=no; args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) [ $# -ge 2 ] || usage; DEST=$(realpath -e -- "$2" 2>/dev/null) || die "there is no folder $2"; shift 2 ;;
+    --yes) YES=yes; shift ;;
+    -h|--help) usage ;;
+    -*) usage ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+need_root
+VT=
+trap verify_close EXIT
+trap 'exit 130' INT TERM HUP
+
+pick_day() { # [DAY] -> DAY and D, its folder
+  DAY=${1:-}
+  if [ -z "$DAY" ]; then DAY=$(newest_good "$DEST") || die "there is no good backup in $DEST (aiws-restore list)"; fi
+  is_day "$DAY" || die "\"$DAY\" is not a day like 2026-12-23"
+  D=$DEST/$DAY
+  [ -d "$D" ] || die "there is no backup of $DAY in $DEST"
+  [ -e "$D/manifest.json" ] || die "the backup of $DAY was made by an older version and has no list to check it with; server/README.md says how to unpack it by hand"
+  manifest_ok "$D" || die "the list of the backup of $DAY is damaged"
+}
+# check_parts [TAB]: reads the parts back (P_* are then set). Says which one is bad, and is false.
+check_parts() {
+  local i bad=0
+  read_parts "$D" "${1:-}" || { echo "  the day's list cannot be read" >&2; return 1; }
+  [ ${#P_TAB[@]} -gt 0 ] || { echo "  $DAY has nothing of ${1:-any tab}" >&2; return 1; }
+  for i in "${!P_TAB[@]}"; do
+    if [ -n "${P_ERROR[i]}" ]; then echo "  ${P_TAB[i]} ${P_FILE[i]}: was not copied whole that day: ${P_ERROR[i]}" >&2; bad=1; continue; fi
+    if ! verify_part "$D/${P_TAB[i]}/${P_FILE[i]}" "$(kind_of "${P_FILE[i]}")" "${P_SHA[i]}"; then echo "  ${P_TAB[i]} ${P_FILE[i]}: $V_ERR" >&2; bad=1
+    elif [ "$V_ENTRIES" != "${P_ENTRIES[i]}" ] || [ "$V_SCHEMA" != "${P_SCHEMA[i]}" ]; then echo "  ${P_TAB[i]} ${P_FILE[i]}: does not hold what the day's list says" >&2; bad=1; fi
+  done
+  return $bad
+}
+unpacked_size() { # the parts now in P_*, unpacked, in bytes
+  local i n sum=0
+  for i in "${!P_TAB[@]}"; do n=$(gzip -dc < "$D/${P_TAB[i]}/${P_FILE[i]}" | wc -c) || return 1; sum=$((sum + n)); done
+  echo "$sum"
+}
+room_for() { # bytes folder: with 1 GB to spare
+  local f; f=$(free_bytes "$2"); [ $(( $1 + 1073741824 )) -le "${f:-0}" ] || { echo "aiws-restore: this needs $(human "$1") and 1 GB to spare; $(human "${f:-0}") is free" >&2; return 1; }
+}
+
+cmd_list() {
+  local d any=no
+  for d in $(days_all "$DEST" | sort -r); do
+    any=yes
+    if [ ! -e "$DEST/$d/manifest.json" ]; then echo "$d  not checked (made by an older version)"; continue; fi
+    manifest_ok "$DEST/$d" || { echo "$d  its list is damaged"; continue; }
+    jq -r '"\(.ok)\t\([.parts[].bytes] | add // 0)", (.parts | group_by(.tab)[] | "\(.[0].tab)\t\([.[].bytes] | add)\t\(any(.[]; .error))")' "$DEST/$d/manifest.json" | {
+      IFS=$'\t' read -r ok sum
+      if [ "$ok" = true ]; then echo "$d  good, $(human "$sum")"; else echo "$d  NOT complete, $(human "$sum")"; fi
+      while IFS=$'\t' read -r t n e; do printf '    %-40s %8s%s\n' "$t" "$(human "$n")" "$([ "$e" = true ] && echo '  not whole')"; done
+    }
+  done
+  [ "$any" = yes ] || echo "no backups in $DEST"
+}
+
+cmd_test() {
+  pick_day "${1:-}"
+  verify_open || die "the account that checks the copies could not be set up"
+  local tabs t i n want bad=0 all=0 size
+  mapfile -t tabs < <(jq -r '[.parts[].tab] | unique[]' "$D/manifest.json")
+  echo "testing the backup of $DAY (nothing is changed)"
+  for t in "${tabs[@]}"; do
+    if ! check_parts "$t"; then bad=$((bad + 1)); echo "  $t: BAD"; continue; fi
+    size=$(unpacked_size) && room_for "$size" "$VT" || { bad=$((bad + 1)); echo "  $t: not tested"; continue; }
+    n=0; want=0
+    for i in "${!P_TAB[@]}"; do
+      [ "$(kind_of "${P_FILE[i]}")" = tar ] || continue   # a database was loaded and checked just now
+      as_verify mkdir -m 0700 "$VT/x$i" && as_verify tar -xpzf - -C "$VT/x$i" < "$D/$t/${P_FILE[i]}" || { echo "  $t ${P_FILE[i]}: could not be unpacked" >&2; n=-1; break; }
+      n=$(( n + $(find "$VT/x$i" -mindepth 1 -printf x | wc -c) )); want=$((want + P_ENTRIES[i]))
+      # /etc/aiws was packed as ".", which is one entry more than what is in it.
+      [ "$t/${P_FILE[i]}" != _system/etc-aiws.tar.gz ] || n=$((n + 1))
+    done
+    find "$VT" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system -- {} +
+    if [ "$n" = "$want" ]; then all=$((all + 1)); echo "  $t: good, $(human "$size") unpacked, $n files and folders, $(( ${#P_TAB[@]} )) part(s)"
+    else bad=$((bad + 1)); echo "  $t: BAD: $n files and folders came out, the list says $want"; fi
+  done
+  [ "$bad" = 0 ] || { echo "$bad of ${#tabs[@]} could not be restored from $DAY" >&2; exit 1; }
+  echo "everything in the backup of $DAY can be restored ($all of ${#tabs[@]})"
+}
+
+# --- one tab ---
+as_tab() { as_user "$U" "$@"; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+stage=0   # 1: the runner is being stopped; 2: the old folders are moving; 3: done
+undo_tab() {
+  [ "$stage" = 1 ] || [ "$stage" = 2 ] || return 0
+  local p left=()
+  trap '' INT TERM HUP   # not stopped halfway
+  echo "aiws-restore: it did not work; putting the old folders back" >&2
+  $SYSTEMCTL stop "aiws@$ID.service" || left+=("the runner could not be stopped")
+  if [ "$stage" = 2 ]; then
+    as_tab mkdir -p "$ASIDE/half"
+    for p in "${OLD[@]}"; do
+      there "$ASIDE/$p" || continue   # it had not moved yet
+      if there "$H/$p"; then as_tab mv -T "$H/$p" "$ASIDE/half/$p"; fi
+      as_tab mv -nT "$ASIDE/$p" "$H/$p"
+    done
+    for p in "${NOT_THERE[@]}"; do if there "$H/$p"; then as_tab mv -T "$H/$p" "$ASIDE/half/$p"; fi; done
+    for p in "${OLD[@]}"; do there "$H/$p" && ! there "$ASIDE/$p" || left+=("the old $p is still in $ASIDE"); done
+  fi
+  $SYSTEMCTL start "aiws@$ID.service" || left+=("the runner did not start")
+  if [ "$BEFORE" = idle ] && ! wait_runner "$ID"; then left+=("the runner does not answer"); fi
+  if [ ${#left[@]} -gt 0 ]; then
+    { echo "aiws-restore: NOT everything is as it was before:"; printf '  %s\n' "${left[@]}"; } >&2
+  else
+    # Only what this run unpacked goes; the old folders are back in their place.
+    if [ "$stage" = 2 ]; then as_tab chmod -R u+rwX "$ASIDE/half" 2>/dev/null; as_tab rm -rf "$ASIDE/half"; as_tab rmdir "$ASIDE"; fi
+    echo "aiws-restore: the tab is as it was before" >&2
+  fi
+  stage=0
+}
+unpack_tab() { # the parts in P_*, into the tab's home, as the tab's user
+  local i f db out
+  for i in "${!P_TAB[@]}"; do
+    [ "$(kind_of "${P_FILE[i]}")" = tar ] || continue
+    as_tab tar -xpzf - -C "$H" < "$D/$ID/${P_FILE[i]}" || { echo "  ${P_FILE[i]} could not be unpacked" >&2; return 1; }
+  done
+  for i in data work projects; do there "$H/$i" || as_tab mkdir -m 0700 "$H/$i" || return 1; done
+  for i in "${!P_TAB[@]}"; do
+    [ "$(kind_of "${P_FILE[i]}")" = sql ] || continue
+    f=${P_FILE[i]}; db="$H/${f%.sql.gz}"
+    as_tab mkdir -p "$(dirname "$db")" && gzip -dc < "$D/$ID/$f" | as_tab sqlite3 "${SQL_OPTS[@]}" -bail "$db" >/dev/null || { echo "  a database could not be loaded" >&2; return 1; }
+    out=$(as_tab sqlite3 "${SQL_OPTS[@]}" "$db" 'PRAGMA integrity_check') && [ "$out" = ok ] || { echo "  a restored database is damaged" >&2; return 1; }
+  done
+}
+cmd_tab() {
+  ID=${1:-}; [ -n "$ID" ] || usage
+  is_id "$ID" || die "\"$ID\" is not the id of a tab"
+  tab_n "$ID" >/dev/null || die "there is no tab \"$ID\" (its id is in $AIWS_ETC/tabs.json; add the tab first)"
+  U=$AIWS_USER_PREFIX$ID; H=$HOMES/$U
+  id "$U" >/dev/null 2>&1 && [ -d "$H" ] && [ ! -L "$H" ] || die "the tab's user or folder is missing; run server/install.sh first"
+  take_lock aiws-backup || die "a backup or another restore is running; try again when it is done"
+  # The same lock aiws-tabd takes: the tab cannot be removed meanwhile.
+  local tl=${AIWS_TAB_LOCK:-/run/aiws-lock/tabs.lock} fd
+  install -d -m 0700 "$(dirname "$tl")" && exec {fd}>>"$tl" && flock -n "$fd" || die "the tabs are being changed; try again in a moment"
+  pick_day "${2:-}"
+  verify_open || die "the account that checks the copies could not be set up"
+  echo "reading the backup of $DAY back"
+  check_parts "$ID" || die "the tab \"$ID\" cannot be restored from $DAY; nothing was changed"
+  local i have schema= size p
+  have=$(sed -n 's/^export const SCHEMA_VERSION = \([0-9]\{1,9\}\);.*/\1/p' "$OPT/runner/src/store.ts" 2>/dev/null)
+  for i in "${!P_TAB[@]}"; do [ "${P_FILE[i]}" != data/aiws.db.sql.gz ] || schema=${P_SCHEMA[i]}; done
+  if [ -n "$schema" ]; then
+    [ -n "$have" ] || die "the installed version's database number cannot be read"
+    [ "$schema" -le "$have" ] || die "this backup was made by a newer version (database $schema, installed $have); update first. Nothing was changed"
+  fi
+  size=$(unpacked_size) || die "the backup cannot be read"
+  room_for "$size" "$H" || exit 1
+  ASIDE="$H/before-restore-$(date +%Y%m%dT%H%M%S)"
+  there "$ASIDE" && die "$ASIDE is there already; try again in a moment"
+  echo
+  echo "The tab \"$ID\" goes back to $DAY (copied $(jq -r .finished "$D/manifest.json"), $(human "$size"))."
+  echo "  Everything in it since then goes out of use. What is there now moves to"
+  echo "  $ASIDE and is not deleted."
+  echo "  The AIs stay signed in. GitHub must be connected again."
+  if [ "$YES" != yes ]; then ask "The tab stops for a moment." || die "stopped; nothing was changed"; fi
+  BEFORE=$(tab_state "$ID")
+  # A runner that is broken may be the reason for the restore: it is enough that no AI works in the tab.
+  if [ "$BEFORE" = busy ] || { [ "$BEFORE" != idle ] && pgrep -u "$U" -x bwrap >/dev/null 2>&1; }; then die "something is running in the tab; let it finish or stop it. Nothing was changed"; fi
+
+  OLD=(); NOT_THERE=()
+  for p in data work projects; do if there "$H/$p"; then OLD+=("$p"); else NOT_THERE+=("$p"); fi; done
+  trap 'undo_tab; verify_close' EXIT
+  stage=1
+  $SYSTEMCTL stop "aiws@$ID.service" || die "the runner could not be stopped"
+  stage=2
+  as_tab mkdir -m 0700 "$ASIDE" || die "the folder for what is there now could not be made"
+  for p in "${OLD[@]}"; do as_tab mv -nT "$H/$p" "$ASIDE/$p" && ! there "$H/$p" || die "$p could not be moved aside"; done
+  unpack_tab || die "the backup could not be unpacked"
+  $SYSTEMCTL start "aiws@$ID.service" || die "the runner did not start"
+  wait_runner "$ID" || die "the runner does not answer with the restored data"
+  stage=3
+  echo "The tab \"$ID\" is back as it was on $DAY."
+  echo "What was there before is in $ASIDE (delete it when you no longer need it)."
+}
+
+# --- the site ---
+undo_site() {
+  [ "$stage" = 1 ] || return 0
+  echo "aiws-restore: it did not work; putting the old accounts back" >&2
+  local f bad=no
+  trap '' INT TERM HUP
+  $SYSTEMCTL stop "$FPM_UNIT"
+  if [ -d "$ASIDE" ]; then
+    [ ! -e "$ASIDE/site.sqlite" ] || as_user "$WWW" rm -f "$SITE_STATE/site.sqlite" "$SITE_STATE/site.sqlite-wal" "$SITE_STATE/site.sqlite-shm"
+    for f in site.sqlite-wal site.sqlite-shm site.sqlite; do [ ! -e "$ASIDE/$f" ] || as_user "$WWW" mv -nT "$ASIDE/$f" "$SITE_STATE/$f" || bad=yes; done
+    [ "$bad" = yes ] || as_user "$WWW" rmdir "$ASIDE" || bad=yes
+  fi
+  as_user "$WWW" rm -f "$NEW"
+  $SYSTEMCTL start "$FPM_UNIT" && site_answers || bad=yes
+  if [ "$bad" = yes ]; then echo "aiws-restore: the site is NOT as it was before; the old files are in $ASIDE or $SITE_STATE" >&2
+  else echo "aiws-restore: the site is as it was before" >&2; fi
+}
+cmd_site() {
+  WWW=${AIWS_WWW_USER:-www-data}
+  take_lock aiws-backup || die "a backup or another restore is running; try again when it is done"
+  pick_day "${1:-}"
+  verify_open || die "the account that checks the copies could not be set up"
+  check_parts _system || die "the site cannot be restored from $DAY; nothing was changed"
+  [ -f "$D/_system/site.sql.gz" ] || die "the backup of $DAY has no site accounts"
+  [ -d "$SITE_STATE" ] && [ ! -L "$SITE_STATE" ] || die "$SITE_STATE is missing; run server/install.sh first"
+  local have want f out
+  # The site's version of its database: newer than the code would not be understood.
+  want=$(gzip -dc < "$D/_system/site.sql.gz" | tail -n 1 | sed -n 's/^PRAGMA user_version = \([0-9]\{1,9\}\);$/\1/p')
+  have=$(sed -n "s/.*PRAGMA user_version = \([0-9]\{1,9\}\)'.*/\1/p" "$OPT/site/src/store.php" 2>/dev/null | sort -n | tail -1)
+  [ -n "$want" ] && [ -n "$have" ] && [ "$want" -le "$have" ] || die "this backup was made by a newer version of the site; update first. Nothing was changed"
+  echo "The account, its password and second factor go back to $DAY. Everyone signs in again."
+  echo "  The settings in $AIWS_ETC are not touched. To look at the copy of them:"
+  echo "    mkdir -m 0700 /root/etc-aiws && tar -xpzf $D/_system/etc-aiws.tar.gz -C /root/etc-aiws"
+  if [ "$YES" != yes ]; then ask "The site is away for a few seconds." || die "stopped; nothing was changed"; fi
+  ASIDE="$SITE_STATE/before-restore-$(date +%Y%m%dT%H%M%S)"; NEW="$SITE_STATE/restored.sqlite"
+  there "$ASIDE" && die "$ASIDE is there already; try again in a moment"
+  # Made beside the old one first, so the site is away only for the change. Sessions and links from then are not
+  # brought back: one that was ended since must stay ended.
+  as_user "$WWW" rm -f "$NEW"
+  gzip -dc < "$D/_system/site.sql.gz" | as_user "$WWW" sqlite3 "${SQL_OPTS[@]}" -bail "$NEW" >/dev/null || { as_user "$WWW" rm -f "$NEW"; die "the copy could not be loaded; nothing was changed"; }
+  for f in sessions logins mcp_logins setup_tokens; do
+    out=$(as_user "$WWW" sqlite3 "${SQL_OPTS[@]}" "$NEW" "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = '$f'") || out=
+    [ "$out" = 0 ] || as_user "$WWW" sqlite3 "${SQL_OPTS[@]}" -bail "$NEW" "DELETE FROM $f" || { as_user "$WWW" rm -f "$NEW"; die "the old sessions could not be left out; nothing was changed"; }
+  done
+  trap 'undo_site; verify_close' EXIT
+  stage=1
+  $SYSTEMCTL stop "$FPM_UNIT" || die "PHP could not be stopped"
+  as_user "$WWW" mkdir -m 0700 "$ASIDE" || die "the folder for what is there now could not be made"
+  for f in site.sqlite site.sqlite-wal site.sqlite-shm; do [ ! -e "$SITE_STATE/$f" ] || as_user "$WWW" mv -nT "$SITE_STATE/$f" "$ASIDE/$f" || die "the old accounts could not be moved aside"; done
+  as_user "$WWW" mv -nT "$NEW" "$SITE_STATE/site.sqlite" && [ ! -e "$NEW" ] || die "the restored accounts could not be put in place"
+  $SYSTEMCTL start "$FPM_UNIT" || die "PHP did not start"
+  site_answers || die "the site does not answer"
+  stage=3
+  echo "The site's accounts are back as they were on $DAY. What was there before is in $ASIDE."
+}
+
+case "${1:-}" in
+  list) [ $# -eq 1 ] || usage; cmd_list ;;
+  test) [ $# -le 2 ] || usage; cmd_test "${2:-}" ;;
+  tab) [ $# -le 3 ] || usage; cmd_tab "${2:-}" "${3:-}" ;;
+  site) [ $# -le 2 ] || usage; cmd_site "${2:-}" ;;
+  *) usage ;;
+esac

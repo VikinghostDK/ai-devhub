@@ -1,5 +1,6 @@
 [Unit]
-Description=AI DevHub backup (databases and conversation files, never AI logins)
+Description=AI DevHub backup (databases, conversation files, projects and the site's accounts; never AI logins)
+OnSuccess=aiws-offsite.service
 
 [Service]
 Type=oneshot

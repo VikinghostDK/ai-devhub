@@ -7,72 +7,223 @@
 #   projects/  the projects, without what can be rebuilt: folders named node_modules, .venv, __pycache__
 #              or .cache. Only these names: a CACHEDIR.TAG placed in a project changes nothing.
 #              Every folder left out is listed in the day's excluded.log.
-# Removed tabs: the folders aiws-tabd put aside in /var/lib/aiws/removed are backed up the same way for
-# REMOVED_DAYS (default 7) after their removal, then no longer (they stay on disk until deleted by hand).
+# _removed/<name>: the folders aiws-tabd put aside in /var/lib/aiws/removed, the same way, for REMOVED_DAYS
+# (default 7) after their removal, then no longer (they stay on disk until deleted by hand).
+# _system: the site's database (accounts and sessions) and /etc/aiws, without /etc/aiws/offsite.
+# (The "_": a tab may be called "system" or "removed", and no tab id starts with one.)
 # Never the dot-folders, where the CLIs keep their logins and the keyring lives. Stored root-only (0700).
-# KEEP days are kept (default 7), and nothing is written when less than MIN_FREE_GB would be left free.
-set -euo pipefail
-DEST=${AIWS_BACKUP_DIR:-/var/backups/aiws}
+#
+# Each part is read back from the disk before the day counts: checksum, the whole archive, the dump loaded into a
+# throwaway database. The day is made in .partial-<day> and gets its name when it is finished, with manifest.json.
+# A tab that fails does not stop the others: the day is then marked "ok": false (exit 1) and never replaces a good one.
+# A part equal to the newest good day's is a hard link to it. KEEP days are kept (default 7) and always the
+# newest good one; nothing is written when less than MIN_FREE_GB would be left free.
+# What the page shows: /var/lib/aiws/backup-status.json.
+set -uo pipefail
+. "$(dirname "$(readlink -f "$0")")/aiws-backup-lib.sh"
+need_root
 KEEP=${AIWS_BACKUP_KEEP:-7}
 MIN_FREE_GB=${AIWS_BACKUP_MIN_FREE_GB:-5}
-REMOVED=${AIWS_REMOVED:-/var/lib/aiws/removed}
+REMOVED=${AIWS_REMOVED:-$VAR/removed}
 REMOVED_DAYS=${AIWS_BACKUP_REMOVED_DAYS:-7}
-. "$(dirname "$(readlink -f "$0")")/aiws-tabs-lib.sh"
-tabs=$(tabs_list)
-day=$(date +%F)
-install -d -m 0700 "$DEST"
-free_gb=$(df -P --block-size=1G "$DEST" | awk 'NR == 2 {print $4}')
-if [ "${free_gb:-0}" -lt "$MIN_FREE_GB" ]; then
-  echo "aiws-backup: only ${free_gb} GB free on $DEST (want $MIN_FREE_GB): no backup today" >&2
-  logger -t aiws-backup "skipped: only ${free_gb} GB free" 2>/dev/null || true
+WWW=${AIWS_WWW_USER:-www-data}
+STATUS=$VAR/backup-status.json
+for n in "$KEEP" "$MIN_FREE_GB" "$REMOVED_DAYS"; do [[ $n =~ ^[0-9]{1,6}$ ]] || { echo "aiws-backup: \"$n\" is not a number" >&2; exit 2; }; done
+[ "$KEEP" -ge 1 ] || KEEP=1
+take_lock aiws-backup || { echo "aiws-backup: another backup or a restore is running" >&2; exit 1; }
+day=${AIWS_BACKUP_DAY:-$(date +%F)}   # (the override is for tests)
+is_day "$day" || { echo "aiws-backup: \"$day\" is not a day" >&2; exit 2; }
+started=$(now)
+P=$DEST/.partial-$day
+ERR=; VT=; finished=no; ok=true; verified=true
+declare -A tab_message=()
+
+last=$(get_json "$STATUS" .last)
+status() { # running(true|false) last(json)
+  local g good=null j
+  if g=$(newest_good "$DEST"); then good=$(jq -c '{day, finished}' "$DEST/$g/manifest.json"); fi
+  j=$(jq -cn --argjson r "$1" --argjson l "$2" --argjson g "$good" --argjson n "$(days_all "$DEST" | wc -l)" --argjson f "$(free_bytes "$DEST" | grep . || echo 0)" \
+    '{version: 1, last: $l, lastGood: $g, days: $n, freeBytes: $f, running: $r}') && put_json "$STATUS" "$j"
+}
+failed_last() { # message: "last" for a run that wrote no day
+  jq -cn --arg d "$day" --arg s "$started" --arg f "$(now)" --arg m "$1" '{day: $d, started: $s, finished: $f, ok: false, verified: false, bytes: 0, tabs: [], message: $m}'
+}
+refuse() { # message
+  finished=yes
+  echo "aiws-backup: $1" >&2
+  logger -t aiws-backup -- "$1" 2>/dev/null
+  status false "$(failed_last "$1")"
   exit 1
-fi
-install -d -m 0700 "$DEST/$day"
+}
+ended() {
+  [ "$finished" = yes ] || status false "$(failed_last "The backup was interrupted.")"
+  verify_close; [ -z "$ERR" ] || rm -f "$ERR"
+  rm -rf --one-file-system -- "$P"
+}
+trap ended EXIT
+trap 'exit 130' INT TERM HUP
+
+install -d -m 0700 "$DEST" || refuse "The backup folder could not be made."
+# What a run that was cut off left: half days go; a day it was about to replace comes back.
+find "$DEST" -mindepth 1 -maxdepth 1 -name '.partial-*' -exec rm -rf --one-file-system -- {} +
+for o in "$DEST"/.old-????-??-??; do
+  [ -d "$o" ] || continue
+  d=${o##*/.old-}
+  if [ -e "$DEST/$d" ]; then rm -rf --one-file-system -- "$o"; else mv -T "$o" "$DEST/$d"; fi
+done
+status true "$last"
+free=$(free_bytes "$DEST")
+[ $(( ${free:-0} / 1073741824 )) -ge "$MIN_FREE_GB" ] || refuse "Only $(( ${free:-0} / 1073741824 )) GB is free; a backup needs $MIN_FREE_GB GB."
+list=$(tabs_list) || refuse "The list of tabs could not be read."
+verify_open || refuse "The account that checks the copies could not be set up."
+ERR=$(mktemp) && install -d -m 0700 "$P" || refuse "The backup folder could not be written."
+prev=$(newest_good "$DEST") || prev=
+
 NAMES=(node_modules .venv __pycache__ .cache)
 CACHES=(); for n in "${NAMES[@]}"; do CACHES+=(--exclude="$n"); done
+# Databases are dumped (down to data/<folder>/), so the archive leaves those out. Anchored: files of these
+# names deeper down, inside a trashed project, are ordinary files.
+DATA=(--anchored --no-wildcards-match-slash --exclude='data/github.json*')
+for n in sqlite sqlite3 db; do for s in '' -wal -shm -journal; do DATA+=(--exclude="data/*.$n$s" --exclude="data/*/*.$n$s"); done; done
+log="$P/excluded.log"; : > "$log"
 excluded() { # tab, folder: list what the named exclusions leave out, with sizes
   local find_names=(); for n in "${NAMES[@]}"; do find_names+=(-name "$n" -o); done; unset 'find_names[-1]'
   find "$2" -type d \( "${find_names[@]}" \) -prune -print0 2>/dev/null |
     while IFS= read -r -d '' d; do printf '%s\t%s\t%s\n' "$1" "$(du -sh "$d" 2>/dev/null | cut -f1)" "$d"; done
 }
-log="$DEST/$day/excluded.log"; : > "$log"; chmod 0600 "$log"
-one() { # name, home, out, dump-user (empty: the user is gone, root reads the databases read-only)
-  local c=$1 home=$2 out=$3 u=$4
-  install -d -m 0700 "$out"
-  if [ -d "$home/data" ]; then
-    install -d -m 0700 "$out/data"
-    find "$home/data" -maxdepth 2 -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' \) -print0 |
-      while IFS= read -r -d '' db; do
-        rel=${db#"$home/data/"}; mkdir -p "$out/data/$(dirname "$rel")"
-        if [ -n "$u" ]; then runuser -u "$u" -- sqlite3 -cmd ".timeout 10000" "$db" .dump | gzip > "$out/data/$rel.sql.gz"
-        else sqlite3 -safe -readonly "$db" .dump | gzip > "$out/data/$rel.sql.gz"; fi
-      done
-    # Anchored: a file of that name inside a trashed project is an ordinary file.
-    tar -C "$home" --anchored --exclude='data/github.json*' --no-anchored --exclude='*.sqlite' --exclude='*.sqlite3' --exclude='*.db' --exclude='*-wal' --exclude='*-shm' -czf "$out/data-other.tar.gz" data
+
+record() { # tab file bytes sha entries schema warning error
+  jq -cn --arg t "$1" --arg f "$2" --argjson b "$3" --arg s "$4" --argjson n "$5" --arg v "$6" --arg w "$7" --arg e "$8" \
+    '{tab: $t, file: $f, bytes: $b, sha256: (if $s == "" then null else $s end), entries: $n}
+     + (if $v == "" then {} else {schema: ($v | tonumber)} end) + (if $w == "" then {} else {warning: $w} end) + (if $e == "" then {} else {error: $e} end)' \
+    >> "$P/.parts" || { ok=false; tab_message[$1]="The list of copied parts could not be written."; }
+}
+problem() { # tab message
+  ok=false
+  tab_message[$1]=${tab_message[$1]:-$2}
+  echo "aiws-backup: $1: $2" >&2
+}
+part() { # tab file kind(tar|sql) command...: one copy, written, read back, listed. Never stops the backup.
+  local tab=$1 file=$2 kind=$3 out="$P/$1/$2" r sum rc err= warn= bytes=0 old; shift 3
+  mkdir -p "$(dirname "$out")"
+  # One pass: what goes to the disk is what the checksum is made of. The exit codes of all four are looked at.
+  r=$("$@" 2>"$ERR" | gzip -n | tee "$out" | sha256sum; echo "${PIPESTATUS[*]}")
+  rc=${r##*$'\n'}; sum=${r%% *}
+  case "$rc" in
+    "0 0 0 0") ;;
+    "1 0 0 0") if [ "$kind" = tar ]; then warn="changed while copied"; else err="A database could not be copied."; fi ;;
+    *" 0 0 0") if [ "$kind" = tar ]; then err="Some files could not be copied."; else err="A database could not be copied."; fi ;;
+    *) err="The copy could not be written." ;;
+  esac
+  [ -z "$err" ] || { problem "$tab" "$err"; echo "  $file: $(tail -c 400 "$ERR" | tr '\n' ' ')" >&2; }
+  if verify_part "$out" "$kind" "$sum"; then
+    bytes=$(stat -c %s "$out")
+    if [ -n "$prev" ]; then
+      old=$(jq -r --arg t "$tab" --arg f "$file" '.parts[] | select(.tab == $t and .file == $f) | .sha256' "$DEST/$prev/manifest.json" 2>/dev/null)
+      # Compared byte by byte: an old copy that rotted on the disk is not taken over.
+      if [ "$old" = "$sum" ] && cmp -s "$out" "$DEST/$prev/$tab/$file" && ln "$DEST/$prev/$tab/$file" "$out.link"; then mv -fT "$out.link" "$out"; fi
+    fi
+  else
+    # An archive with a file missing is kept (the rest of it can be read); a copy that cannot be read is not.
+    [ -n "$err" ] || { verified=false; problem "$tab" "The copy could not be read back."; echo "  $file: $V_ERR" >&2; }
+    err="${err:+$err }$V_ERR"; rm -f "$out"; sum=; V_ENTRIES=0; V_SCHEMA=
   fi
-  for part in work projects; do
-    [ -d "$home/$part" ] || continue
-    excluded "$c" "$home/$part" >> "$log"
-    tar -C "$home" "${CACHES[@]}" -czf "$out/$part.tar.gz" "$part"
+  record "$tab" "$file" "$bytes" "$sum" "$V_ENTRIES" "$V_SCHEMA" "$warn" "$err"
+}
+dump_live() { as_user "$1" sqlite3 "${SQL_OPTS[@]}" -cmd ".timeout 10000" "$2" .dump "$SQL_UV"; }
+# A removed tab's user is gone and its folder is root's: its data/ is shown at /mnt to that number alone.
+dump_removed() { # data-folder relative-path
+  local uid; uid=$(stat -c %u "$1/$2") && [ "$uid" != 0 ] || { echo "the database belongs to root" >&2; return 1; }
+  # shellcheck disable=SC2016
+  unshare -m -n sh -c 'mount --bind "$1" /mnt && d=/mnt/$3 u=$2 && shift 3 && exec setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs \
+    env -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C sqlite3 -readonly "$@" "$d" .dump "$SQL_UV"' sh "$1" "$uid" "$2" "${SQL_OPTS[@]}" -cmd ".timeout 10000"
+}
+export SQL_UV
+databases() { # home: the databases' paths under data/, NUL-separated, into $P/.dbs
+  local i
+  for i in 1 2 3; do   # again when a file went away under find
+    find "$1/data" -maxdepth 2 -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' \) -printf '%P\0' > "$P/.dbs" 2>/dev/null && return 0
+  done
+  return 1
+}
+one() { # name, home, user (empty: the user is gone)
+  local c=$1 home=$2 u=$3 db dbs=()
+  install -d -m 0700 "$P/$c"
+  if [ -d "$home/data" ] && [ ! -L "$home/data" ]; then
+    if databases "$home"; then mapfile -d '' -t dbs < "$P/.dbs"; else problem "$c" "The databases could not be listed."; record "$c" "" 0 "" 0 "" "" "The databases could not be listed."; fi
+    for db in "${dbs[@]}"; do
+      if [ -n "$u" ]; then part "$c" "data/$db.sql.gz" sql dump_live "$u" "$home/data/$db"
+      else part "$c" "data/$db.sql.gz" sql dump_removed "$home/data" "$db"; fi
+    done
+    part "$c" data-other.tar.gz tar tar --sort=name "${DATA[@]}" -C "$home" -cf - data
+  fi
+  for d in work projects; do
+    [ -d "$home/$d" ] && [ ! -L "$home/$d" ] || continue
+    excluded "$c" "$home/$d" >> "$log"
+    part "$c" "$d.tar.gz" tar tar --sort=name "${CACHES[@]}" -C "$home" -cf - "$d"
   done
 }
-while read -r c n; do
-  [ -n "$c" ] || continue
-  home="${AIWS_HOME_ROOT:-/home}/$AIWS_USER_PREFIX$c"
-  [ -d "$home" ] || continue
-  one "$c" "$home" "$DEST/$day/$c" "$AIWS_USER_PREFIX$c"
-done <<<"$tabs"
+
+ids=()
+while read -r c _; do [ -z "$c" ] || ids+=("$c"); done <<<"$list"
+for c in "${ids[@]}"; do
+  home="$HOMES/$AIWS_USER_PREFIX$c"
+  if [ -d "$home" ] && [ ! -L "$home" ] && id "$AIWS_USER_PREFIX$c" >/dev/null 2>&1; then one "$c" "$home" "$AIWS_USER_PREFIX$c"
+  else problem "$c" "The tab's folder or user is missing."; record "$c" "" 0 "" 0 "" "" "The tab's folder or user is missing."; fi
+done
 if [ -d "$REMOVED" ]; then
   # The removal time is in the folder's name (<id>-<UTC time>, as aiws-tabd names it).
   since=$(( $(date +%s) - REMOVED_DAYS * 86400 ))
-  find "$REMOVED" -mindepth 1 -maxdepth 1 -type d -print0 |
-    while IFS= read -r -d '' r; do
-      b=$(basename "$r")
-      [[ $b =~ -([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z(-[0-9]+)?$ ]] || continue
-      t=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s 2>/dev/null) || continue
-      if [ "$t" -ge "$since" ]; then one "removed/$b" "$r" "$DEST/$day/removed/$b" ""; fi
-    done
-  [ -d "$DEST/$day/removed" ] && chmod 0700 "$DEST/$day/removed"
+  for r in "$REMOVED"/*; do
+    [ -d "$r" ] && [ ! -L "$r" ] || continue
+    b=$(basename "$r")
+    [[ $b =~ ^[a-z][a-z0-9-]*-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z(-[0-9]+)?$ ]] || continue
+    t=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s 2>/dev/null) || continue
+    [ "$t" -lt "$since" ] || one "_removed/$b" "$r" ""
+  done
 fi
-ls -1d "$DEST"/????-??-?? 2>/dev/null | sort | head -n -"$KEEP" | xargs -r rm -rf
-echo "aiws-backup: $DEST/$day ($(wc -l < "$log") cache folder(s) left out, listed in excluded.log)"
+if [ -f "$SITE_STATE/site.sqlite" ]; then part _system site.sql.gz sql dump_live "$WWW" "$SITE_STATE/site.sqlite"; fi
+if [ -d "$AIWS_ETC" ]; then part _system etc-aiws.tar.gz tar tar --sort=name --anchored --exclude=./offsite --exclude='./.offsite*' -C "$AIWS_ETC" -cf - .; fi
+
+end=$(now)
+if ! { touch "$P/.parts" && jq -s --arg d "$day" --arg a "$(version_of "$OPT")" --arg s "$started" --arg f "$end" --argjson ok "$ok" \
+    '{version: 1, day: $d, app: $a, started: $s, finished: $f, ok: $ok, parts: .}' "$P/.parts" > "$P/manifest.json" && manifest_ok "$P"; }; then
+  refuse "The list of copied parts could not be written."
+fi
+rm -f "$P/.parts" "$P/.dbs"
+bytes=$(jq '[.parts[].bytes] | add // 0' "$P/manifest.json")
+tabs_json='[]'
+for c in "${ids[@]}"; do
+  tabs_json=$(jq -c --slurpfile m "$P/manifest.json" --arg c "$c" --arg msg "${tab_message[$c]:-}" \
+    '. + [{id: $c, ok: ($msg == ""), bytes: ([$m[0].parts[] | select(.tab == $c) | .bytes] | add // 0)} + (if $msg == "" then {} else {message: $msg} end)]' <<<"$tabs_json")
+done
+message=
+if [ "$ok" = false ]; then
+  message="Not everything could be copied."
+  [ -z "${tab_message[_system]:-}" ] || message="The site's accounts and settings could not be copied."
+fi
+last=$(jq -cn --arg d "$day" --arg s "$started" --arg f "$end" --argjson ok "$ok" --argjson v "$verified" --argjson b "$bytes" --argjson t "$tabs_json" --arg m "$message" \
+  '{day: $d, started: $s, finished: $f, ok: $ok, verified: $v, bytes: $b, tabs: $t} + (if $m == "" then {} else {message: $m} end)')
+
+sync -f "$P" 2>/dev/null
+kept=
+if [ -d "$DEST/$day" ]; then
+  # Only a day known to be bad may be replaced by a bad one.
+  if [ "$ok" = false ] && [ "$(jq -r .ok "$DEST/$day/manifest.json" 2>/dev/null)" != false ]; then
+    kept=" (the earlier backup of today stays)"
+  else
+    mv -T "$DEST/$day" "$DEST/.old-$day" || refuse "The new backup could not take the place of today's earlier one."
+    if ! mv -T "$P" "$DEST/$day"; then mv -T "$DEST/.old-$day" "$DEST/$day"; refuse "The new backup could not take the place of today's earlier one."; fi
+    rm -rf --one-file-system -- "$DEST/.old-$day"
+  fi
+else
+  mv -T "$P" "$DEST/$day" || refuse "The finished backup could not be given its name."
+fi
+
+# Prune: the newest KEEP days, and always the newest good one (or, before there is one, the newest of an older version).
+spare=$(newest_good "$DEST") || spare=$(days_all "$DEST" | while read -r d; do [ -e "$DEST/$d/manifest.json" ] || echo "$d"; done | tail -1)
+days_all "$DEST" | head -n -"$KEEP" | while read -r d; do [ "$d" = "$spare" ] || rm -rf --one-file-system -- "${DEST:?}/$d"; done
+status false "$last"
+finished=yes
+if [ "$ok" = false ]; then echo "aiws-backup: $day is NOT complete$kept: $message" >&2; logger -t aiws-backup -- "$day: $message" 2>/dev/null; exit 1; fi
+echo "aiws-backup: $DEST/$day, $(human "$bytes"), read back and whole ($(wc -l < "$DEST/$day/excluded.log") cache folder(s) left out, listed in excluded.log)"
