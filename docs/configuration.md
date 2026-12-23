@@ -53,7 +53,20 @@ Written by the installer, to remember its options. A later run with no options k
 | `BLENDER` | `yes`, `no` | Blender is installed as a tool. |
 | `CRAFT` | `yes`, `no` | The Craft apps are installed as tools. |
 
-Change these with the installer's options, not by hand.
+Change these with the installer's options, not by hand. `aiws-tool blender` and `aiws-tool craft` set theirs to `yes`.
+
+## `/etc/aiws/offsite/`
+
+Written by `aiws-offsite setup` (root, 0700), and in no backup. Run the setup again to change something.
+
+| File | Meaning |
+|---|---|
+| `config` | `TO` (`user@host`) and `PORT` of the other machine. |
+| `id_ed25519`, `known_hosts` | This server's SSH key for the copies, and the other machine's pinned host key. |
+| `recipient` | The public half of the recovery key. The private half is never here. |
+| `name-key` | A secret the copies' names are made with. |
+
+Remove the folder to stop the copies.
 
 ## `/etc/aiws/tabs.json`
 
@@ -127,12 +140,13 @@ These are read from the environment of the command that runs them. Set them on t
 | `AIWS_CLI_UPDATE` | `on` | the installer | `off` turns the nightly update of the vendor programs off. |
 | `AIWS_RESTART` | unset | the installer | `1` restarts idle runners even when their code did not change. `force` restarts busy runners too, which ends their running turns. |
 | `AIWS_BACKUP_DIR` | `/var/backups/aiws` | `aiws-backup` | Where backups are written. |
-| `AIWS_BACKUP_KEEP` | `7` | `aiws-backup` | How many nightly backups are kept. |
-| `AIWS_BACKUP_MIN_FREE_GB` | `5` | `aiws-backup` | No backup is written when less than this many gigabytes would stay free. |
+| `AIWS_BACKUP_KEEP` | `7` | `aiws-backup` | How many nightly backups are kept. The newest good one is always kept. |
+| `AIWS_BACKUP_MIN_FREE_GB` | `5` | `aiws-backup` | No backup is written when less than this many gigabytes are free. |
 | `AIWS_BACKUP_REMOVED_DAYS` | `7` | `aiws-backup` | How many days the homes of removed tabs stay in the backup. |
 
-The nightly backup timer runs with the defaults. To change them for the timer, add a systemd drop-in for
-`aiws-backup.service`, or run the script by hand with the variables set.
+`aiws-restore`, `aiws-offsite` and `aiws-upgrade` read `AIWS_BACKUP_DIR` too. The nightly backup timer runs with the defaults. To change
+them for the timer, add a systemd drop-in for `aiws-backup.service` (and `aiws-offsite.service`, for the folder), or run the
+command by hand with the variables set.
 
 ## Runner settings
 

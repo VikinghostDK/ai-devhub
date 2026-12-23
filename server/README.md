@@ -44,7 +44,7 @@ account. nginx keeps `/setup` out of its access log, so the link's token is not 
 |---|---|
 | `/opt/aiws/site` | The PHP site and browser code, root-owned. Document root is `public/`. |
 | `/opt/aiws/runner` | The runner, one process per tab. |
-| `/opt/aiws/server` | These scripts. `ai-login`, `ai-login-all`, `aiws-allow`, `aiws-setup-link` and `aiws-reset-password` are linked into `/usr/local/sbin`. |
+| `/opt/aiws/server` | These scripts. `ai-login`, `ai-login-all`, `aiws-allow`, `aiws-backup`, `aiws-restore`, `aiws-offsite`, `aiws-upgrade`, `aiws-tool`, `aiws-setup-link` and `aiws-reset-password` are linked into `/usr/local/sbin`. |
 | `/etc/aiws/` | root:www-data 0750: the AIs' boxes show `/etc` read-only, so nothing in here is open to them. |
 | `/etc/aiws/site.php` | Site settings (sign-in mode, site URL, trusted proxy, single sign-on client). root:www-data 0640. |
 | `/etc/aiws/tabs.json` | The tab registry. root 0644, written only by `aiws-tabd`. |
@@ -60,6 +60,9 @@ account. nginx keeps `/setup` out of its access log, so the link's token is not 
 | `/var/log/aiws/php/` | PHP's own: `php-error.log` (www-data). |
 | `/run/aiws-lock/` | The helpers' locks (root 0700, made by their units). |
 | `/var/backups/aiws/<date>/` | Nightly backups, 7 kept. |
+| `/etc/aiws/offsite/` | The settings of the copy on another machine (root 0700): its SSH key, the pinned host key, the public encryption key. In no backup. |
+| `/var/lib/aiws/upgrades/` | What `aiws-upgrade` copied before each upgrade (root 0700), 2 kept. |
+| `/var/lib/aiws/*-status.json` | What the last backup, off-site copy, upgrade and tool did, for the page. No file or project names. |
 
 ## Tabs
 
@@ -150,6 +153,8 @@ ai-login-all               # every sign-in that is still missing, tab by tab
 - `aiws-tabs.socket`, `aiws-allow.socket`: the root helpers, one short-lived process per request.
 - `aiws-recheck.timer` (single sign-on), `aiws-backup.timer` (03:30), `aiws-cli-update.timer`,
   `aiws-craft-update.timer` (with `--with-craft`).
+- `aiws-offsite`: started by `aiws-backup` when a backup was good; does nothing until `aiws-offsite setup` was run.
+- `aiws-tool@<id>`: installs or updates one tool (below).
 
 ```
 systemctl status 'aiws@*'
@@ -232,16 +237,64 @@ staged and verified by the unprivileged account `aiws-cliupd`, copied by root wi
 the box with no network by `aiws-clicheck`, and switched by the links in `/usr/local/bin` only when the check
 passes and no turn runs. Status: `/var/lib/aiws/cli-status.json`. The first install takes the same way.
 
+## Tools: installing or updating one
+
+`aiws-tool <id>` (or `systemctl start aiws-tool@<id>`, with its output in the journal) does one of:
+
+| Id | What |
+|---|---|
+| `programs` | The nightly update of the vendor programs, now. |
+| `blender` | Installs Blender, like `install.sh --with-blender`. |
+| `craft` | Installs or updates the Craft apps and turns their nightly update on, like `install.sh --with-craft`. |
+| `documents` | The image, OCR and document tools from apt (`server/lib/document-tools.txt`, the list `install.sh` uses). |
+
+Blender and Craft are then written down in `/etc/aiws/install.conf`. Result: `/var/lib/aiws/tool-status.json`.
+
 ## Backups and restore
 
 `aiws-backup` (nightly) keeps, per tab, only the runner's own data: `data/` (each SQLite file as an SQL dump
 made by the tab's own user, plus the other files there), `work/` and `projects/`, without the dot-folders
 (the AIs' logins and the keyring) and without `node_modules`, `.venv`, `__pycache__` and `.cache` (listed in
 the day's `excluded.log`). Removed tabs' folders are backed up the same way for 7 days. Backups are root-only
-in `/var/backups/aiws/<date>/<tab>/`; 7 days are kept, and none is written when less than 5 GB would stay
-free (`AIWS_BACKUP_KEEP`, `AIWS_BACKUP_MIN_FREE_GB`).
+in `/var/backups/aiws/<date>/`; 7 days are kept, and none is written when less than 5 GB is free
+(`AIWS_BACKUP_KEEP`, `AIWS_BACKUP_MIN_FREE_GB`).
 
-To restore a tab (as root; `server/tests/backup-test.sh` does exactly this):
+| In a day's folder | What |
+|---|---|
+| `<tab>/` | `data/*.sql.gz`, `data-other.tar.gz`, `work.tar.gz`, `projects.tar.gz` |
+| `_removed/<id>-<time>/` | The same, of a removed tab. |
+| `_system/` | `site.sql.gz` (the site's accounts and sessions) and `etc-aiws.tar.gz` (`/etc/aiws`, without `offsite/`). They hold password hashes and the single sign-on secret. |
+| `manifest.json` | Every part with its size, SHA-256, number of entries and database schema, and whether the day is whole. |
+| `excluded.log` | The cache folders that were left out. |
+
+A day is made in `.partial-<date>` and gets its name when it is finished. Before that every part is read back from the disk:
+its checksum, the archive to its end, and each dump loaded into a throwaway database by the account `aiws-verify`, which has
+no network. A part that fails marks the day as not whole (`"ok": false`, exit code 1) and the others go on. A day that is not
+whole never replaces a good one of the same date, and the newest good day is kept however old it is. A part equal to
+the newest good day's is a hard link to it. "changed while copied" in the list is a note, not an error: a file was written at that moment.
+
+`aiws-restore` puts a backup back:
+
+```
+aiws-restore list                  # the days, whether each is good, tabs and sizes
+aiws-restore test [day]            # unpacks everything in a throwaway folder and compares; changes nothing
+aiws-restore tab <id> [day]        # one tab
+aiws-restore site [day]            # the site's accounts
+```
+
+Without a day it takes the newest good one. `--yes` answers its question, `--dir <folder>` reads days from another folder.
+
+**A tab.** The copies are read back first. A busy tab, and a backup from a newer version than the installed one, are refused. The
+runner stops, `data`, `work` and `projects` move to `/home/ai-<id>/before-restore-<time>/`, and the backup is unpacked as the
+tab's own user. The runner must then answer. If not, the old folders go back. They are never deleted: remove
+`before-restore-<time>` when you are content. The AIs stay signed in; GitHub must be connected again.
+
+**The site.** Only `site.sqlite`: the account, its password and second factor. PHP stops for a few seconds, everyone signs in
+again, and the old file is kept beside the new one. `/etc/aiws` is never put back by itself. To look at the copy:
+`mkdir -m 0700 /root/etc-aiws && tar -xpzf /var/backups/aiws/<date>/_system/etc-aiws.tar.gz -C /root/etc-aiws`.
+
+**By hand**, for a day of a version before 1.8 (it has no `manifest.json`), or a day that is not whole. As root;
+`server/tests/backup-test.sh` does exactly this:
 
 ```
 c=work; u=ai-$c; h=/home/$u; b=/var/backups/aiws/<date>/$c
@@ -253,12 +306,60 @@ for t in data-other work projects; do runuser -u $u -- tar -xzf - -C $h < $b/$t.
 systemctl start aiws@$c
 ```
 
-The AIs' logins are not in the backup: sign in again after a move.
+## A copy on another machine
+
+`aiws-offsite` sends the newest good day to another machine after every good backup, encrypted with
+[age](https://age-encryption.org). The other machine needs SSH, a POSIX shell and coreutils, and no root.
+
+1. There, make an account for the copies (for example `backup`) and a folder it owns.
+2. Copy `/opt/aiws/server/bin/aiws-offsite-receive` to `/usr/local/bin/` there, mode 755.
+3. Here, in a terminal as root: `aiws-offsite setup --to backup@backup.example.com` (`--port N` for another SSH port). It shows the other
+   machine's host key to compare, then a line for `~/.ssh/authorized_keys` there. Change the folder at its end to yours.
+4. It shows the **recovery key**, once, and asks for its last 6 characters. Keep it in your password manager or on paper, not on this
+   server. Without it the copies cannot be opened by anyone. If you have an age key already, give its public half:
+   `--recipient age1…`.
+5. `aiws-offsite run` sends the first copy now; `aiws-offsite status` says how it went.
+
+Only what the other machine does not have is sent. Names and contents tell it nothing except sizes and dates. The key this server holds can
+add copies there and read them back encrypted, and nothing else: it cannot delete or overwrite one. The receiving script deletes what
+has not been in use for 30 days, and only while a newer day is there. Running the setup again replaces the settings; with a new recovery
+key everything is sent anew, and the older copies still open with the older key.
+
+To get a day back, on this server or a new one:
+
+```
+aiws-offsite fetch --key -                        # asks for the recovery key; over SSH, with this server's settings
+aiws-offsite fetch --key - --from /mnt/copies     # or from a folder with the copies
+aiws-restore --dir /var/backups/aiws-fetched test
+```
+
+`--key -` keeps the key in memory only; `--key <file>` reads it from a file. A day can be named at the end. Delete
+`/var/backups/aiws-fetched` afterwards: it is not encrypted.
+
+## Upgrades
+
+`aiws-upgrade <folder of the new version>` does the whole update: it refuses an older version, a busy tab or a runner that does
+not answer; makes a backup; stops the runners and PHP; copies `/opt/aiws`, the units, the nginx and PHP settings and all databases to
+`/var/lib/aiws/upgrades/<time>-<old version>/`; runs the new `install.sh` with no options; and checks that every runner answers with the
+new version and that the site answers. A failure puts all of that back and checks again. Coming from a version before 1.8,
+which does not have the command, run the new one: `bash server/bin/aiws-upgrade .` in the new version's folder. Use `tmux` or a
+steady connection: when the connection breaks, the upgrade is undone.
+
+`aiws-upgrade rollback` puts the copy back later. Everything written on the page since the upgrade is lost, except files in projects; it
+says so and asks. The databases of that moment are kept beside the copy (`replaced-<time>/`). After a power cut during an upgrade,
+`rollback` also cleans up. Packages from apt and `/etc/aiws` are not changed back.
 
 ## Moving to another machine
 
-Run install.sh there with the same options, copy `/etc/aiws/` (with `tabs.json`) before you run it, copy
-`/home/ai-*/data`, `work` and `projects` (not the dot-folders), and sign the AIs in again.
+1. Bring one day of the backup to the new machine, for example to `/root/backup/2026-12-23` (copy the folder from
+   `/var/backups/aiws/`, or use `aiws-offsite fetch` there after `apt install age jq curl`, from a copy of this repository:
+   `bash server/bin/aiws-offsite fetch --key - --from <folder> --into /root/backup`).
+2. Unpack the settings before installing: `mkdir -m 0750 /etc/aiws && tar -xpzf /root/backup/<date>/_system/etc-aiws.tar.gz -C /etc/aiws`.
+   The installer then makes the same tabs. Check `ssh-from` and `http-from` when the new machine is on another network.
+3. Run `bash server/install.sh` with the options for the new machine.
+4. `aiws-restore --dir /root/backup site`, and `aiws-restore --dir /root/backup tab <id>` for each tab. Ignore the first-run link: the account is
+   back after the first command.
+5. Sign the AIs in, connect GitHub, and run `aiws-offsite setup` again.
 
 ## Tests
 
@@ -271,7 +372,11 @@ bash server/tests/nginx-tabs-test.sh      # the nginx template with tabs that co
 bash server/tests/install-options-test.sh # the installer's options
 bash server/tests/netns-proof.sh          # namespaces and the way out (throwaway names)
 bash server/tests/allowd-test.sh          # the allow helper's closing
-bash server/tests/backup-test.sh          # backup and restore (a throwaway tab)
+bash server/tests/backup-test.sh          # backups, their check, and what a failure leaves (a throwaway install)
+bash server/tests/restore-test.sh         # aiws-restore: a tab and the site, damage, a failed restore (the same)
+bash server/tests/offsite-test.sh         # the encrypted copy, over SSH to this machine itself (the same)
+bash server/tests/upgrade-test.sh         # aiws-upgrade: failures at every stage, and rollback (the same)
+bash server/tests/tool-test.sh            # aiws-tool, with stand-ins for the installers (the same)
 bash server/tests/server-test.sh          # the installed system; needs two tabs; runs all of the above too
 ```
 

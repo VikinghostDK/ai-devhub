@@ -16,7 +16,10 @@ sandbox check, a tab's runner, a vendor program, or the proxy in front of the si
 | Firewall openings | `/var/log/aiws/allow.log` |
 | Site errors | `/var/log/aiws/php/php-error.log` |
 | Vendor program updates | `/var/lib/aiws/cli-status.json`, or `/opt/aiws/server/update-cli.sh status` |
-| Backups | `/var/backups/aiws/<date>/`, and `excluded.log` in each day's folder |
+| Backups | `aiws-restore list`, `journalctl -u aiws-backup`, `/var/backups/aiws/<date>/` with `manifest.json` and `excluded.log` |
+| The copy on another machine | `aiws-offsite status`, `journalctl -u aiws-offsite` |
+| The last upgrade | `/var/lib/aiws/upgrade-status.json`, and `install.log` in the newest folder in `/var/lib/aiws/upgrades/` |
+| A tool's installation | `journalctl -u 'aiws-tool@*'` |
 
 The server's own guide is [server/README.md](../server/README.md).
 
@@ -169,11 +172,36 @@ not reconnect, the proxy may be closing the connection early: raise its read tim
 
 ## Backups
 
-**"only N GB free ... no backup today".** The backup needs at least 5 GB free by default. Free space, or change
+**"Only N GB is free; a backup needs ...".** The backup needs at least 5 GB free by default. Free space, or change
 `AIWS_BACKUP_MIN_FREE_GB` (see [configuration.md](configuration.md)).
 
 **A folder is missing from the backup.** Folders named `node_modules`, `.venv`, `__pycache__` and `.cache` are left out on
 purpose. The day's `excluded.log` lists them. The sign-in logins are never backed up.
+
+**A day is "NOT complete".** `aiws-restore list` shows which tab, and `journalctl -u aiws-backup` says why. The other tabs of that day can be
+restored. "A database could not be copied" usually means that the tab's database is damaged: restore the tab from the newest good day.
+
+**"The copy could not be read back".** What was written to the disk is not what is on it. Check the disk (`dmesg`, SMART) before you
+trust it with another backup.
+
+**"another backup or a restore is running".** Only one of them runs at a time. Wait for it, or look at `systemctl status aiws-backup`.
+
+**A restored tab is not what you wanted.** What was there before is in `/home/ai-<tab>/before-restore-<time>/`. Restore another
+day, or stop the runner and move its `data`, `work` and `projects` back.
+
+**"The other machine could not be reached".** `aiws-offsite status` tries it. The host key is pinned: when the other machine was
+reinstalled, run `aiws-offsite setup` again. The account there must not be locked, and its `authorized_keys` line must be on one line.
+
+**The recovery key is lost.** The copies on the other machine cannot be opened. The backups on this server are not
+affected. Run `aiws-offsite setup` again for a new key.
+
+## Upgrades
+
+**"the upgrade to ... failed".** The old version was put back and runs. The reason is in the message, and the installer's output is in
+`install.log` in the newest folder in `/var/lib/aiws/upgrades/`.
+
+**"NOT everything could be put back".** The message lists what is left to do, and the folder with the copy. After you have fixed the
+cause, `aiws-upgrade rollback` puts the copy back again.
 
 ## Firewall
 

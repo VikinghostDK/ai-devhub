@@ -16,6 +16,7 @@ put_away() { local a; for a in $(asides); do mv "$a" "$W/away-$RANDOM$RANDOM"; d
 
 echo "list and test"
 run "$R" list && grep -q "^$day  good" "$LOG" && grep -q garden "$LOG" && ok "list shows the day, that it is good, and its tabs" || bad "list"
+cd "$SRV/bin"; ln -s "$AIWS_BACKUP_DIR" "$W/linked"; run bash aiws-restore --dir "$W/linked" list && grep -q "^$day  good" "$LOG" && ok "...also started by a relative name" || bad "relative"; cd /
 run "$R" test && grep -q 'can be restored (3 of 3)' "$LOG" && ok "test unpacks every tab and the system part" || bad "test"
 [ -z "$(ls -A "$AIWS_VERIFY_TMP")" ] && ok "...and leaves nothing behind" || bad "left $(ls "$AIWS_VERIFY_TMP")"
 

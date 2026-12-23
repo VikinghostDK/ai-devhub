@@ -114,6 +114,22 @@ The vendor programs are updated by a nightly job that never runs a downloaded pr
 verified (npm signatures and provenance for two of them, the vendor's published checksum for the third), checked by
 an unprivileged account with no network, and switched in only when no turn is running.
 
+## Backups, copies and upgrades
+
+- Backups are readable by root only and are not encrypted. They hold every tab's conversations and projects, the site's password hash and
+  second-factor secret, and the single sign-on client secret. They never hold the AIs' logins, the GitHub tokens or the off-site settings.
+- What is in a backup came from a tab, so it is not trusted. Archives and database dumps are read back by an account of their own
+  (`aiws-verify`) without network, and restored by the tab's own user. Root never unpacks them, and never follows a link in a tab's home.
+- Restoring the site's accounts does not bring old sessions back: a session that was ended stays ended.
+- The copy on another machine is encrypted before it leaves. This server holds the public key only; the private recovery key is shown
+  once, on the terminal, and is written to no file, log, argument or environment here. The other machine sees sizes, dates and
+  names that tell nothing.
+- Someone who takes over this server can read the backups on it, stop new copies and send false ones, but cannot delete or change
+  the copies already on the other machine: its script has no such command. Copies not in use for 30 days are deleted there while newer
+  ones arrive, so look at `aiws-offsite status` now and then.
+- `aiws-upgrade` runs the new version's installer as root, like running it yourself. Its copies in `/var/lib/aiws/upgrades/`
+  hold databases and are root's alone.
+
 ## The site and the sign-in
 
 - **Plain HTTP is refused.** The site's cookies are marked `Secure`, so the site answers every page with an

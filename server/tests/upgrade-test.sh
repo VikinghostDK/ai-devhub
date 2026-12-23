@@ -93,7 +93,7 @@ mv "$W/v180/fail" "$W/x5"
 
 echo "an upgrade that works"
 whole || bad "not as it was"
-run "$U" "$W/v180" && ok "1.7.0 to 1.8.0" || bad "not upgraded"
+cd "$W/v180"; run "$U" . && ok "1.7.0 to 1.8.0, given as \".\"" || bad "not upgraded"; cd /
 [ "$(jq -r .version "$AIWS_OPT/runner/package.json")" = 1.8.0 ] && [ "$(db garden 'SELECT version FROM schema_version')" = 15 ] && answers garden && answers work2 && ok "the runners answer with the new version" || bad "version"
 [ "$(st upgrade '[.from, .to, .ok] | map(tostring) | join(" ")')" = "1.7.0 1.8.0 true" ] && ok "the status says so" || bad "status"
 [ "$(cat "$W/umask")" = 0022 ] && ok "install.sh runs with an ordinary umask" || bad "umask $(cat "$W/umask")"

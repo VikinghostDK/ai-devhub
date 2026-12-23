@@ -136,7 +136,7 @@ dump_removed() { # data-folder relative-path
   local uid; uid=$(stat -c %u "$1/$2") && [ "$uid" != 0 ] || { echo "the database belongs to root" >&2; return 1; }
   # shellcheck disable=SC2016
   unshare -m -n sh -c 'mount --bind "$1" /mnt && d=/mnt/$3 u=$2 && shift 3 && exec setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs \
-    env -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C sqlite3 -readonly "$@" "$d" .dump "$SQL_UV"' sh "$1" "$uid" "$2" "${SQL_OPTS[@]}" -cmd ".timeout 10000"
+    env -C / -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C sqlite3 -readonly "$@" "$d" .dump "$SQL_UV"' sh "$1" "$uid" "$2" "${SQL_OPTS[@]}" -cmd ".timeout 10000"
 }
 export SQL_UV
 databases() { # home: the databases' paths under data/, NUL-separated, into $P/.dbs

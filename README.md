@@ -467,14 +467,21 @@ Version 1.6.0 upgrades each tab's database to schema 14 when its runner starts. 
 runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
 databases and files along with the old code. Preserve newer work separately before restoring.
 
-Update the code by getting the new version and running the installer again with the same options. Without options the
-installer keeps what the earlier run chose.
+Get the new version and let `aiws-upgrade` put it in place:
 
 ```
 cd ai-devhub
 git pull
-bash server/install.sh
+bash server/bin/aiws-upgrade .
 ```
+
+It refuses while a tab is busy, makes a backup and checks it, copies the installed version with its databases, stops the
+tabs, and runs the installer with the options you chose before. Then every tab must answer with the new version, and so must the
+site. If anything fails, it puts the old version back, databases included, and checks again. The page is away while it works.
+`aiws-upgrade rollback` puts the version before the last upgrade back later on; messages written since then are lost, and it asks first.
+
+You can also run the installer yourself (`bash server/install.sh`), without these safety steps. Without options it keeps
+what the earlier run chose.
 
 Running the installer again never changes accounts, tabs, conversations or settings. A runner is restarted only when its
 code changed and it is not busy; if a conversation is running, the installer says so and leaves that runner alone.
@@ -488,14 +495,45 @@ the page shows any failed update. `server/update-cli.sh rollback <name>` switche
 ## Backup
 
 Every night at 03:30, `aiws-backup` copies each tab's data to `/var/backups/aiws/<date>/`: the SQLite data as SQL dumps,
-the conversations' folders and the projects. The sign-in logins, the keyring and the GitHub tokens are not included, so after a
-restore you sign the AIs in and connect GitHub again. Seven nights are kept, and nothing is written when less than 5 GB would stay free.
+the conversations' folders and the projects. The site's accounts and the settings in `/etc/aiws` are copied too. The sign-in
+logins, the keyring and the GitHub tokens are not included, so on a new machine you sign the AIs in and connect GitHub again.
 
-The backup is a set of plain files, readable by root only. It is not encrypted and it is on the same server. Copy it to a
-place you control if you need a backup that survives the server. The restore steps are in
-[server/README.md](server/README.md#backups-and-restore).
+Every copy is read back before it counts: checksums, whole archives, and each database loaded once. A tab that fails does
+not stop the others, and a day that is not whole never replaces a good one. Seven nights are kept, and always the newest good one.
+Parts that did not change are stored once. Nothing is written when less than 5 GB is free.
+
+```
+aiws-backup              # a backup now
+aiws-restore list        # the days, and whether each is good
+aiws-restore test        # unpacks the newest good day in a throwaway folder and compares it; changes nothing
+```
+
+**A copy on another machine.** The backup is on the same server, readable by root only and not encrypted. `aiws-offsite` sends an
+encrypted copy to a machine you reach over SSH, after every good backup:
+
+```
+aiws-offsite setup --to backup@backup.example.com
+```
+
+The setup shows a recovery key once. It is not kept on the server, and without it nobody can open the copies, so keep it in
+your password manager or on paper. The other machine needs one small script and no root; the steps are in
+[server/README.md](server/README.md#a-copy-on-another-machine).
 
 ## Recovery
+
+**A tab is broken, or something in it was lost.** As root on the server:
+
+```
+aiws-restore tab work              # the newest good day
+aiws-restore tab work 2026-12-20   # or another one from aiws-restore list
+```
+
+It checks the copy first, says what it will do and asks. What is in the tab now moves to a folder beside it and is not deleted.
+If the restored tab does not start, the old folders are put back.
+
+**The site's account was lost.** `aiws-restore site` puts the site's accounts back. Everyone signs in again.
+
+**The server was lost.** Follow [Moving to another machine](server/README.md#moving-to-another-machine).
 
 **Lost password.** As root on the server, run:
 

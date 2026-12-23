@@ -19,7 +19,6 @@ TAB_RE='^[a-z][a-z0-9-]{1,23}$'
 DAY_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 export LC_ALL=C
 umask 077
-cd / || exit 1
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 B"; }
@@ -40,15 +39,15 @@ get_json() { local v; v=$(jq -c "$2 // null" "$1" 2>/dev/null) && [ -n "$v" ] &&
 # take_lock NAME: held until the script ends; false when another command holds it.
 take_lock() { local fd; exec {fd}>"$LOCKS/$1.lock" && flock -n "$fd"; }
 
-# as_user USER command...: as that user, with nothing of root's environment and no way back up.
+# as_user USER command...: as that user, from / (it may not see where root is), with nothing of root's environment and no way back up.
 as_user() {
   local u=$1; shift
-  setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs env -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C "$@"
+  setpriv --reuid "$u" --regid "$u" --clear-groups --no-new-privs env -C / -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C "$@"
 }
 # as_verify command...: as the account that reads copies back: no network, limited memory and time.
 as_verify() {
   unshare -n -- setpriv --reuid "$VERIFY_USER" --regid "$VERIFY_USER" --clear-groups --no-new-privs \
-    env -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C prlimit --as=2147483648 timeout 7200 "$@"
+    env -C / -i HOME=/nonexistent PATH=/usr/bin:/bin LC_ALL=C prlimit --as=2147483648 timeout 7200 "$@"
 }
 # verify_open: the account and its throwaway folder $VT, on disk (a large tab does not fit in memory).
 verify_open() {

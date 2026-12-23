@@ -4,7 +4,7 @@
 #   aiws-restore [--dir FOLDER] test [DAY]            unpacks every part in a throwaway folder and compares it with the day's
 #                                                     list; changes nothing
 #   aiws-restore [--dir FOLDER] tab ID [DAY] [--yes]  puts one tab back
-#   aiws-restore [--dir FOLDER] site [DAY] [--yes]    puts the site's accounts and settings back
+#   aiws-restore [--dir FOLDER] site [DAY] [--yes]    puts the site's accounts back (not /etc/aiws)
 # DAY is like 2026-12-23; without it the newest good day is used. --dir: a folder of days from elsewhere, as
 # `aiws-offsite fetch` makes it.
 #
