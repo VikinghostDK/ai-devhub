@@ -306,3 +306,35 @@ describe('killed in the middle', () => {
     });
   }
 });
+
+for (const mode of ['team', 'lead']) {
+  test(mode + ' releases the conversation when a helper finishes stopping after the lead', async () => {
+    const t = await runner();
+    const helper = t.fake('gemini');
+    const original = helper.run.bind(helper);
+    const gate = Promise.withResolvers<void>();
+    helper.run = (req, emit) => {
+      const h = original(req, emit);
+      return { ...h, done: h.done.then(async end => { await gate.promise; return end; }) };
+    };
+    try {
+      const c = await t.conversation(mode === 'team'
+        ? { mode, members: [{role:'lead',provider:'claude'}, {role:'researcher',provider:'gemini'}] }
+        : { ...two, mode });
+      await t.post(c.id, mode === 'team' ? '{{assign:researcher:<<hang>>}}' : '{{claude|ask:gemini:q}}{{gemini|hang}}');
+      await waitFor(() => helper.running === 1, 'helper started');
+      const path = '/conversations/' + c.id;
+      const snapshot = async () => (await t.api('GET', path)).body;
+      await t.api('POST', path + '/stop');
+      await waitFor(async () => (await snapshot()).messages[1].status === 'stopped', 'lead stopped first');
+      assert.equal((await snapshot()).conversation.busy, true);
+      await t.api('POST', path + '/stop');
+      gate.resolve();
+      await waitFor(async () => (await snapshot()).messages[2].status === 'stopped', 'helper stopped');
+      assert.equal((await snapshot()).conversation.busy, false);
+      assert.deepEqual((await t.api('GET', '/activity')).body.conversations, []);
+      assert.equal((await t.post(c.id, 'continue')).status, 202);
+      await t.idle(c.id);
+    } finally { gate.resolve(); await t.close(); }
+  });
+}

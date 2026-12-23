@@ -5,6 +5,7 @@ All notable changes to AI DevHub are listed here, newest first. The version numb
 
 ## Unreleased
 
+- Fixed a Team and Lead mode issue where Stop left a chat busy if the lead stopped before a helper.
 - Team mode now groups assignments in the chat overview. Select any member to follow their work.
   Pending approvals stay visible in every view.
 - Opening **Models & updates** checks the live model lists. Choose **Check again** to retry without

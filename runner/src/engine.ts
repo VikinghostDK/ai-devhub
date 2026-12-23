@@ -1102,7 +1102,7 @@ export class Engine {
   // One writing member at a time, with the lock the waiting lead lends; up to MAX_READERS readers beside it.
   private pumpTeam(run: Run): void {
     const team = run.team;
-    if (!team || this.shuttingDown) return;
+    if (!team || !run.current || run.stopped || this.shuttingDown) return;
     if (!team.writer && team.writeQueue.length) {
       const w = team.writeQueue.shift()!;
       team.writer = w;
@@ -1745,7 +1745,13 @@ export class Engine {
       }
       if (this.shuttingDown) return;
       this.pump();
-      if (turn.role === 'separate' && this.runs.get(run.convId) === run) this.separateEnded(run);
+      // An interrupted helper may acknowledge Stop after the lead has already ended.
+      // Compare has its own transition to the merge step.
+      if (turn.role === 'separate') {
+        if (this.runs.get(run.convId) === run) this.separateEnded(run);
+      } else if (!run.current && !run.extras.size) {
+        this.endRun(run);
+      }
       return;
     }
     if (run.current === turn) {
