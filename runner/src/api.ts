@@ -17,6 +17,7 @@ export interface ApiOptions {
   streamStallMs?: number;       // ... that does not catch up within this long (20 s) is cut off
   maxStreamHard?: number;       // and one this far behind is cut off at once (64 MiB)
   maxJson?: number;             // JSON bodies (1 MiB)
+  about?: { version: string | null; schema: number; started: number }; // GET /about
   streamMaxMs?: number;         // every stream ends after this long (60 s); the browser comes back with its cursor and is checked again
 }
 
@@ -390,6 +391,7 @@ export function createApi(engine: Engine, o: ApiOptions) {
 
     if (seg[0] === 'state' && seg.length === 1 && m === 'GET') return send(res, 200, await engine.state());
     if (seg[0] === 'activity' && seg.length === 1 && m === 'GET') return send(res, 200, engine.activity());
+    if (seg[0] === 'about' && seg.length === 1 && m === 'GET' && o.about) return send(res, 200, o.about);
     if (seg[0] === 'state' && seg[1] === 'refresh' && seg.length === 2 && m === 'POST') return send(res, 200, await engine.state(true));
     if (seg[0] === 'mcp' && seg.length === 2) {
       if (seg[1] === 'registry' && m === 'GET') return send(res, 200, await engine.mcp.search(url.searchParams.get('q')));
