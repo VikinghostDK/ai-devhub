@@ -233,6 +233,8 @@ and conversation name only. They need HTTPS and are not available in Chrome on A
 Choose **Workspace** at the top of a conversation to open a panel beside the chat. Drag its edge to change the width.
 On small screens it covers the chat until you go back.
 
+![The Workspace panel showing a web page from the project beside the chat](docs/screenshots/workspace.png)
+
 - **Files** shows the folder as a tree. Open a file to read it, or choose **Edit** to change it. While an AI is writing in
   the folder, files are read-only. If a file changed since you opened it, saving stops and keeps your edit.
 - **Changes** shows what an answer changed, line by line, with undo for one file at a time.
