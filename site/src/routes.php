@@ -42,6 +42,8 @@ function aiws_routes(): array
         ["conversations/$id", ['GET' => 'json', 'PATCH' => 'json', 'DELETE' => 'json'], []],
         ["conversations/$id/messages", ['POST' => 'json'], []],
         ["conversations/$id/stop", ['POST' => 'json'], []],
+        ["conversations/$id/waiting/$id", ['DELETE' => 'json'], []],     // a message written while an AI answers
+        ["conversations/$id/waiting/$id/send", ['POST' => 'json'], []],
         ["conversations/$id/resume", ['POST' => 'json'], []],             // a team goes on with its unfinished tasks
         ["conversations/$id/files", ['POST' => 'upload'], []],
         ["conversations/$id/changes", ['GET' => 'json'], []],            // what each answer changed in its folder

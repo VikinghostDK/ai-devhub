@@ -220,11 +220,37 @@ test('writes carry the CSRF token and JSON; reads do not', async () => {
     assert.equal(w.headers['X-CSRF-Token'], 'tok');
     assert.equal(w.headers['Content-Type'], 'application/json');
   }
-  assert.deepEqual(JSON.parse(writes[0].body), { text: 'hi @chatgpt', files: [], image: 'chatgpt' });
+  assert.deepEqual(JSON.parse(writes[0].body), { text: 'hi @chatgpt', files: [], when: 'break', image: 'chatgpt' });
   for (const r of srv.calls.filter((x) => x.method === 'GET')) assert.equal(r.headers['X-CSRF-Token'], undefined);
   assert.equal(c.state.current.messages.find((m) => m.id === 'm9').text, 'hi');
   assert.equal(c.state.current.approvals.length, 1);
   assert.equal(c.state.current.conversation.mode, 'round');
+});
+
+test('waiting messages: sent with when, shown from the stream, sent now, and taken back once', async () => {
+  const w = { id: 'w1', text: 'also this', files: [{ id: 'f1', name: 'a.txt', mime: 'text/plain', size: 1 }], image: null, state: 'waiting', note: 'Sent when Claude has finished.', createdAt: 5 };
+  let gone = false;
+  const { c, srv, es } = await opened({
+    'POST /api/personal/conversations/c1/messages': [202, { waiting: w }],
+    'POST /api/personal/conversations/c1/waiting/w1/send': [202, {}],
+    'DELETE /api/personal/conversations/c1/waiting/w1': () => gone ? [404, { error: { code: 'not_found', message: 'That message no longer waits.' } }] : (gone = true, [200, { waiting: w }]),
+  });
+  es.open();
+  assert.deepEqual(c.state.current.waiting, [], 'a snapshot without the list is an empty one');
+  const sent = await c.send('also this', { when: 'now' });
+  assert.equal(sent.id, 'w1');
+  assert.equal(JSON.parse(srv.calls.find((x) => x.method === 'POST').body).when, 'now');
+  assert.ok(!c.state.current.messages.some((m) => m.text === 'also this'), 'it is no message yet');
+  es.fire('waiting', { waiting: [w] }, 11);
+  assert.deepEqual(c.state.current.waiting.map((x) => x.id), ['w1']);
+  assert.equal(await c.sendWaiting('w1'), true);
+  assert.deepEqual(c.state.attachments, []);
+  const back = await c.removeWaiting('w1', true);
+  c.attach(back.files);
+  c.attach(back.files);
+  assert.deepEqual(c.state.attachments.map((f) => f.id), ['f1']);
+  assert.deepEqual(c.state.current.waiting, []);
+  assert.equal(await c.removeWaiting('w1', true), null, 'a second click gets nothing');
 });
 
 test('uploads: raw body, URI-encoded name, CSRF; attached to the next message; 50 MB limit checked first', async () => {

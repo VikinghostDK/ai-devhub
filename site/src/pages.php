@@ -201,6 +201,8 @@ function aiws_page_chat(string $view = 'chat'): never
 <div id="scroll" tabindex="0" aria-label="Conversation">
 <div id="thread"></div></div><footer>
 <div id="routes"></div>
+<section id="waiting" aria-label="Messages that wait" hidden><ul></ul></section>
+<p id="waitingSays" class="visuallyHidden" role="status"></p>
 <div class="composer">
 <div id="skillMenu" hidden></div>
 <div id="extras" role="status"></div><textarea rows="1" aria-label="Message" placeholder="Message the group…"></textarea>

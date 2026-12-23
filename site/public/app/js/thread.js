@@ -156,6 +156,20 @@ export default function thread(ctx) {
     return parts;
   }
 
+  // An answer's text, with the person's messages at the places where the AI read them.
+  const addedTo = (m) => client.state.current.messages.filter((x) => x.into?.messageId === m.id);
+  function answerText(m, conv) {
+    const parts = [];
+    let from = 0;
+    for (const x of addedTo(m)) {
+      if (m.text.slice(from, x.into.at).trim()) parts.push(markdownCopy(m.text.slice(from, x.into.at)));
+      parts.push(messageNode(x, conv, []));
+      from = x.into.at;
+    }
+    if (m.text.slice(from).trim()) parts.push(markdownCopy(m.text.slice(from)));
+    return parts;
+  }
+
   function messageNode(m, conv, approvals, role, speaker) {
     const i = SPEAKER[m.author] ?? 0;
     const active = approvals.some((a) => a.state === 'pending') ? 'waiting' : m.status === 'running' ? 'working' : null;
@@ -186,7 +200,7 @@ export default function thread(ctx) {
               ongoing && h('span', { class: 'cut', text: ongoing.title }), icon('down', 14)), log));
         }
       }
-      if (m.text) copy.append(markdownCopy(m.text));
+      copy.append(...answerText(m, conv));
       for (const f of m.files) append(copy, [fileView(f, conv)]);
       // Pending decisions in a folded reply stay outside its disclosure.
       if (log === copy && inline.length) copy.append(h('div', { class: 'approval' }, inline.map(a => commandCard(a, conv, speaker))));
@@ -230,7 +244,7 @@ export default function thread(ctx) {
   }
 
   const keyOf = (m, approvals, servers) => [m.part, m.group, m.author, m.status, m.text.length, m.thinking.length, m.model, m.note, JSON.stringify(m.files),
-    m.member, m.role, m.task, m.assignedBy, m.changed?.length, m.tools.map((t) => t.id + t.status + (t.output || '').length).join(','), approvals.map((a) => a.id + a.state + a.member).join(','), servers].join('|');
+    m.member, m.role, m.task, m.assignedBy, m.changed?.length, m.tools.map((t) => t.id + t.status + (t.output || '').length).join(','), addedTo(m).map((x) => x.id).join(','), approvals.map((a) => a.id + a.state + a.member).join(','), servers].join('|');
 
   // ---- The whole thread --------------------------------------------------------------------------
   // Insert only what changed. Replacing the whole list would dismiss keyboard focus
@@ -481,7 +495,7 @@ export default function thread(ctx) {
     context = new Set();
     let prompt = null;
     for (const m of cur.messages) {
-      if (m.author === 'user') { prompt = m.id; continue; }
+      if (m.author === 'user') { if (!m.into) prompt = m.id; continue; }
       if (!m.member) continue;
       if (!members.has(m.member)) members.set(m.member, { id: m.member, role: m.role, provider: m.author,
         name: drawn.get(m.id)?.speaker || ctx.team.roleOf(m.role)?.title || m.role || m.author, messages: [] });
@@ -525,6 +539,7 @@ export default function thread(ctx) {
   }
 
   function visible(m) {
+    if (m.into && client.state.current.messages.some((x) => x.id === m.into.messageId)) return false;    // it stands in that answer
     if (!teamView) return true;
     if (!selected) return m.part !== 'work' || !m.member;
     return m.member === selected || context.has(m.id);

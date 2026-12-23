@@ -4,7 +4,8 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod, workspaceMod, workspaceViewMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod, workspaceMod, workspaceViewMod,
+  waitingMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
@@ -14,6 +15,7 @@ const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod,
   load('/js/git.js'), load('/app/js/gitview.js'), load('/app/js/githubview.js'),
   load('/js/notices.js'),
   load('/js/workspace.js'), load('/app/js/workspaceview.js'),
+  load('/app/js/waiting.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -390,7 +392,9 @@ function drawComposer(s) {
   $('#stop').setAttribute('aria-label', $('#stop').title);
   $('#new').disabled = saving;
   $('#stop').disabled = !(conv && conv.busy);
-  $('#send').disabled = saving || !!(conv && conv.busy) || !!s.busy.send || s.uploads.some(u => u.status === 'uploading');
+  $('#send').title = conv?.busy ? 'Send at the next break. Ctrl+Enter interrupts and sends now' : 'Send message';
+  $('#send').setAttribute('aria-label', conv?.busy ? 'Send at the next break' : 'Send message');
+  $('#send').disabled = saving || !!s.busy.send || s.uploads.some(u => u.status === 'uploading');
   $('#image').setAttribute('aria-pressed', String(imageOn));
   const chips = [];
   if (imageOn) chips.push('Make an image ');
@@ -488,7 +492,7 @@ input.addEventListener('input', () => {
 });
 input.addEventListener('keydown', (e) => {
   if (e.isComposing || ctx.team.key(e) || ctx.skillsView.key(e)) return;
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); }
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(e.ctrlKey || e.metaKey ? 'now' : 'break'); }
 });
 $('#stop').onclick = () => client.stop();
 
@@ -508,7 +512,7 @@ function imageProvider(conv) {
   return selectedProviders(conv).find((p) => p === 'chatgpt' || p === 'gemini') || 'chatgpt';
 }
 
-async function sendText(text, { image = false } = {}) {
+async function sendText(text, { image = false, when = 'break' } = {}) {
   if (ctx.models.saving() || creatingForUpload || client.state.uploads.some(u => u.status === 'uploading')) return false;
   if (ctx.team.enabled() && client.state.roles?.length && ctx.team.members().some(m => !ctx.team.roleOf(m.role))) {
     ctx.team.open();
@@ -523,13 +527,15 @@ async function sendText(text, { image = false } = {}) {
     ctx.models.open();
     return false;
   }
-  if (conv.mode === 'round' && conv.participants.length === 1) { await client.updateConversation({ mode: 'solo' }); conv = ctx.current(); }
-  const sent = await client.send(text, { image: image ? imageProvider(conv) : null });
+  if (conv.mode === 'round' && !conv.busy && conv.participants.length === 1) { await client.updateConversation({ mode: 'solo' }); conv = ctx.current(); }
+  const sent = await client.send(text, { image: image ? imageProvider(conv) : null, when });
   return !!sent;
 }
 ctx.sendText = sendText;
 
-$('#send').onclick = async () => {
+/** when: only while an AI answers. 'break' waits for its next break, 'now' interrupts it. */
+async function submit(when) {
+  if ($('#send').disabled) return;
   const text = input.value.trim();
   if (!text && !client.state.attachments.length) { input.focus(); return; }
   ctx.skillsView.hide();
@@ -539,7 +545,7 @@ $('#send').onclick = async () => {
     if (!called || !called.enabled || called.problem) { input.focus(); ctx.skillsView.showMatches(explicit[1]); return; }
   }
   const wasImage = imageOn;
-  if (await sendText(text, { image: wasImage })) {
+  if (await sendText(text, { image: wasImage, when })) {
     input.value = '';
     delete newDrafts[client.state.category];
     imageOn = false;
@@ -547,7 +553,19 @@ $('#send').onclick = async () => {
     schedule();
   }
   if (!$('dialog[open]')) input.focus();
-};
+}
+$('#send').onclick = () => submit('break');
+
+// Edit puts a waiting message back into the box, in front of what is typed there.
+const waiting = waitingMod.default(ctx, { edit(w) {
+  input.value = [w.text, input.value].filter((t) => t.trim()).join('\n\n');
+  client.saveDraft(input.value);
+  client.attach(w.files);
+  if (w.image) imageOn = true;
+  composerKey = '';
+  input.focus();
+  input.setSelectionRange(w.text.length, w.text.length);
+} });
 
 mode.addEventListener('change', () => ctx.models.setMode(mode.value));
 $('#pick').onclick = $('#manageModels').onclick = () => ctx.models.open();
@@ -680,6 +698,7 @@ function draw() {
   drawSideButtons();
   drawHead(s);
   drawComposer(s);
+  waiting.draw();
   if (!ctx.inFiles()) ctx.thread.draw();
   ctx.workspace.draw();
   ctx.files.draw();
