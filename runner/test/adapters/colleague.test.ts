@@ -198,7 +198,7 @@ test('team: the lead\'s assign: who is on the team, a waited result, "Assigned C
   try {
     await m.ask('initialize', {});
     const tools = (await m.ask('tools/list')).result.tools;
-    assert.deepEqual(tools.map((t: any) => t.name), ['assign'], 'no ask_colleague without colleagues');
+    assert.deepEqual(tools.map((t: any) => t.name), ['assign', 'assign_plan'], 'no ask_colleague without colleagues');
     const d = tools[0].description;
     for (const want of [/Coder \(id "m2", role Coder, ChatGPT \(gpt-6-luna\); writes: changes files and runs commands\): Writes and changes the code\./, /Reviewer \(id "m3", role Reviewer, Gemini \(gemini-4-hydrogen\); only reads\)/,
       /really do the work, in the same folder/, /assign it with wait: true \(the default\), one writing member per call, never two writing members in the same batch/, /with wait: false is refused/, /Reading members may be assigned with wait: false, up to three at once/, /write the task in full/, /not your own thinking/, /wait: false/, /16 assignments per message, 30 minutes per assignment, 2 hours/]) assert.match(d, want);
@@ -259,7 +259,70 @@ test('team: with slices, assign hands back a ticket and goes on waiting on the n
   } finally { m.p.kill(); c.close(); }
 });
 
+test('team: assign_plan passes the whole plan on, names as ids, and gives the one answer; also over tickets', async () => {
+  const s = teamSetup(true, 1);
+  const c = await openColleagues(s.deps, s.req, s.core, 1);
+  const m = mcp(c.server!);
+  try {
+    await m.ask('initialize', {});
+    const tool = (await m.ask('tools/list')).result.tools[1];
+    assert.deepEqual(Object.keys(tool.inputSchema.properties.tasks.items.properties), ['key', 'member', 'task', 'title', 'after', 'reviewer', 'task_id']);
+    assert.match(tool.description, /up to three readers beside one writer[\s\S]*call assign_plan again with that ticket/);
+    const plan = (args: object) => m.ask('tools/call', { name: 'assign_plan', arguments: args }).then((r: any) => r.result.content[0].text as string);
+    assert.match(await plan({}), /^Give the plan in "tasks"/);
+    const long = 'ø'.repeat(20_000);
+    const first = await plan({ tasks: [
+      { key: 'a', member: 'Coder 2', task: long, reviewer: 'reviewer' }, { key: 'b', member: 'coder', task: 'x', after: ['a'], title: 'Second' }, { key: 'c', task_id: 'task-1' },
+      ...Array.from({ length: 13 }, (_, i) => ({ key: `k${i}`, member: 'painter', task: long })),
+    ] });
+    const ev = s.events.find(e => e.type === 'assign_plan') as any;
+    assert.deepEqual(ev.tasks.slice(1, 3), [{ key: 'b', member: 'coder', task: 'x', after: ['a'], title: 'Second' }, { key: 'c', task_id: 'task-1' }]);
+    assert.deepEqual([ev.tasks[0].member, ev.tasks[0].reviewer, ev.tasks[0].task.length, ev.tasks[3].member, ev.tasks.length], ['m4', 'm3', 20_000, 'painter', 16], 'the engine says what is wrong with it');
+    assert.match((s.events.find(e => e.type === 'tool') as any).title, /^Assigned a plan of 16 tasks: ø+/);
+    assert.match(first, /^The plan is still being worked on \(1 min so far; it can take up to 2 hours\)\. Call assign_plan again now with ticket "plan-/);
+    const ticket = first.match(/ticket "([^"]+)"/)![1];
+    const again = plan({ ticket });
+    s.core.answer(ev.id, 'The plan has ended.');
+    assert.equal(await again, 'The plan has ended.');
+    assert.equal(s.events.filter(e => e.type === 'assign_plan').length, 1, 'started once');
+    assert.equal(await c.undelivered(), null);
+    // refused: the engine's sentence as it is; and a plan the lead stopped waiting for comes back by itself
+    const p2 = plan({ tasks: [{ key: 'a', member: 'coder', task: 'x' }] });
+    for (let i = 0; i < 200 && s.events.filter(e => e.type === 'assign_plan').length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    s.core.answer((s.events.filter(e => e.type === 'assign_plan')[1] as any).id, 'The plan was not started: no.', true);
+    assert.equal(await p2, 'The plan was not started: no.');
+    await plan({ tasks: [{ key: 'a', member: 'coder', task: 'x' }] });
+    const later = c.undelivered();
+    s.core.answer((s.events.filter(e => e.type === 'assign_plan')[2] as any).id, 'Later.');
+    assert.equal(await later, 'Later.');
+  } finally { m.p.kill(); c.close(); }
+});
+
+test('team: assign with a title, a reviewer, and task_id without member and task', async () => {
+  const s = teamSetup(true);
+  const c = await openColleagues(s.deps, s.req, s.core);
+  const m = mcp(c.server!);
+  try {
+    await m.ask('initialize', {});
+    const evs = () => s.events.filter(e => e.type === 'assign') as any[];
+    const one = async (args: object, n: number) => {
+      const p = m.ask('tools/call', { name: 'assign', arguments: args });
+      for (let i = 0; i < 200 && evs().length < n; i++) await new Promise(r => setTimeout(r, 5));
+      s.core.answer(evs()[n - 1].id, 'ok');
+      return (await p).result.content[0].text;
+    };
+    await one({ member: 'm2', task: 'Build it.', title: 'Page', reviewer: 'Reviewer' }, 1);
+    const { id: _a, ...e1 } = evs()[0];
+    assert.deepEqual(e1, { type: 'assign', to: 'm2', task: 'Build it.', wait: true, title: 'Page', reviewer: 'm3' });
+    assert.equal(await one({ task_id: 'task-9' }, 2), 'The member finished the task.\n\nok');
+    const { id: _b, ...e2 } = evs()[1];
+    assert.deepEqual(e2, { type: 'assign', to: '', task: '', wait: true, taskId: 'task-9' });
+    assert.match((await m.ask('tools/call', { name: 'assign', arguments: { member: 'm2' } })).result.content[0].text, /^Write the task/);
+  } finally { m.p.kill(); c.close(); }
+});
+
 test('team: the lead\'s assign call needs no approval (the member\'s own work asks as usual)', async () => {
-  const { ASSIGN_TOOL } = await import('../../src/adapters/claude.ts');
+  const { ASSIGN_TOOL, PLAN_TOOL } = await import('../../src/adapters/claude.ts');
+  assert.equal(claudePolicy({ toolName: PLAN_TOOL, input: { tasks: [{ key: 'a', member: 'm2', task: 'x' }] }, toolUseId: null }, os.tmpdir(), true), 'allow');
   assert.equal(claudePolicy({ toolName: ASSIGN_TOOL, input: { member: 'm2', task: 'x' }, toolUseId: null }, os.tmpdir(), true), 'allow');
 });

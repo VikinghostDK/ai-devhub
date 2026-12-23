@@ -1,5 +1,5 @@
 // The lead's extra tools, as a stdio MCP server that runs inside the lead's box like the gate: ask_colleague in lead
-// mode (AIWS_COLLEAGUES) and assign in team mode (AIWS_TEAM, the lead only). It only passes the question or the task
+// mode (AIWS_COLLEAGUES), and assign and assign_plan in team mode (AIWS_TEAM, the lead only). It only passes the question or the task
 // to the runner over the turn's socket (AIWS_COLLEAGUE_SOCKET) and waits; the runner shows it, the engine runs the
 // colleague or member, and the answer or result comes back as the tool's result.
 // No imports beyond node:net and node:readline, so it runs from a single bound file.
@@ -92,12 +92,15 @@ function mateOf(x: string): { to: string; name: string } | null {
 
 async function assign(args: any, progressToken: unknown): Promise<unknown> {
   const ticket = typeof args?.ticket === 'string' ? args.ticket : undefined;
-  const mate = mateOf(String(args?.member ?? ''));
-  if (!mate && !ticket) return text(`There is no member called "${args?.member ?? ''}". The team: ${and(TEAM.map(t => `${t.name} (${t.id})`))}.`);
+  const taskId = typeof args?.task_id === 'string' ? args.task_id.trim() : '';
+  const member = String(args?.member ?? '');
+  const mate = mateOf(member);
+  if (!mate && !ticket && !(taskId && !member.trim())) return text(`There is no member called "${args?.member ?? ''}". The team: ${and(TEAM.map(t => `${t.name} (${t.id})`))}.`);
   const name = mate?.name ?? 'The member';
   const task = typeof args?.task === 'string' ? args.task.trim() : '';
-  if (!task && !ticket) return text('Write the task in "task", in full: what to do, where, and what counts as done.');
+  if (!task && !ticket && !taskId) return text('Write the task in "task", in full: what to do, where, and what counts as done.');
   const wait = args?.wait !== false;
+  const reviewer = typeof args?.reviewer === 'string' && args.reviewer.trim() ? mateOf(args.reviewer)?.to ?? args.reviewer : undefined;
   let c: net.Socket;
   try { c = await socket(); } catch { return text(`${name} cannot be given work right now (the workspace is not reachable). Go on without it.`); }
   const id = ++seq;
@@ -106,8 +109,9 @@ async function assign(args: any, progressToken: unknown): Promise<unknown> {
   if (wait && progressToken !== undefined && progressToken !== null) {
     tick = setInterval(() => send({ method: 'notifications/progress', params: { progressToken, progress: ++n, message: `Waiting for ${name}…` } }), 20_000);
   }
-  const r: any = await new Promise(res => { waiting.set(id, res); c.write(JSON.stringify({ id, op: 'assign', to: mate?.to, label: name, task, ticket, wait, waitMs: !wait ? 1 : SLICE_S > 0 ? SLICE_S * 1000 : 0 }) + '\n'); });
+  const r: any = await new Promise(res => { waiting.set(id, res); c.write(JSON.stringify({ id, op: 'assign', to: mate?.to, label: name, task, ticket, wait, taskId: taskId || undefined, title: args?.title, reviewer, waitMs: !wait ? 1 : SLICE_S > 0 ? SLICE_S * 1000 : 0 }) + '\n'); });
   if (tick) clearInterval(tick);
+  if (r?.kind === 'plan') return planText(r);   // a plan's ticket works here as well
   const who = r?.label || name;
   if (!r?.done && !wait && !ticket) return text(`${who} is working on it (ticket "${r?.ticket}"). Its result comes back to you by itself when it is done; go on with other work. To wait for it now, call assign with ticket "${r?.ticket}".`);
   if (!r?.done) {
@@ -116,6 +120,71 @@ async function assign(args: any, progressToken: unknown): Promise<unknown> {
   }
   if (r.failed) return text(`${who} could not do the task: ${String(r.text || 'no reason given')}. Decide how to go on without it.`);
   return text(`${who} finished the task.\n\n${String(r.text ?? '')}`);
+}
+
+function planText(r: any): unknown {
+  if (r?.done) return text(String(r.text || 'The plan ended without a word.'));
+  const min = Math.max(1, Math.round((Number(r?.elapsedS) || 0) / 60));
+  return text(`The plan is still being worked on (${min} min so far; it can take up to 2 hours). Call assign_plan again now with ticket "${r?.ticket}" (no tasks) to keep waiting. Do not change files yourself while it runs.`);
+}
+
+// assign_plan(tasks): checked and scheduled by the engine; this only turns names into ids where it can.
+async function assignPlan(args: any, progressToken: unknown): Promise<unknown> {
+  const ticket = typeof args?.ticket === 'string' ? args.ticket : undefined;
+  const tasks = Array.isArray(args?.tasks) ? args.tasks : [];
+  if (!tasks.length && !ticket) return text('Give the plan in "tasks": 1 to 16 tasks, each with a key, a member and the task in full.');
+  const id = (v: unknown) => (typeof v === 'string' && v.trim() ? mateOf(v)?.to ?? v : undefined);
+  const list = tasks.map((t: any) => (t && typeof t === 'object' ? { ...t, member: id(t.member), reviewer: id(t.reviewer) } : t));
+  let c: net.Socket;
+  try { c = await socket(); } catch { return text('The team cannot be given work right now (the workspace is not reachable). Go on without it.'); }
+  const n = ++seq;
+  let tick: NodeJS.Timeout | null = null;
+  let k = 0;
+  if (progressToken !== undefined && progressToken !== null) {
+    tick = setInterval(() => send({ method: 'notifications/progress', params: { progressToken, progress: ++k, message: 'Waiting for the team…' } }), 20_000);
+  }
+  const r: any = await new Promise(res => { waiting.set(n, res); c.write(JSON.stringify({ id: n, op: 'assign_plan', tasks: list, ticket, waitMs: SLICE_S > 0 ? SLICE_S * 1000 : 0 }) + '\n'); });
+  if (tick) clearInterval(tick);
+  return planText(r);
+}
+
+const TITLE = { type: 'string', description: 'A short name for the task, for the person to see (at most 80 characters)' };
+const REVIEWER = { type: 'string', description: 'A member in a reading role, not the author, that checks the finished task and can send it back to the author twice: its id, its name, or a role' };
+const TASK_ID = { type: 'string', description: 'Only to continue an unfinished task: its task_id. The member gets the stored task again, so member and task are not needed; a text given here is not used' };
+
+function planTool() {
+  return {
+    name: 'assign_plan',
+    description: [
+      'Hand out work in several parts at once, to the same team as assign. You wait for all of it and get every result together.',
+      'Each task has a key of its own and, in "after", the keys of the tasks it needs; it starts when those are done and gets their results. What can run at the same time does: up to three readers beside one writer. Writing tasks go one after another.',
+      'A task that does not finish blocks only what needs it; the rest goes on. You are told how each task ended and why. A task that is not done can be continued with its task_id, here or in assign.',
+      'Write each task in full, for a member that sees the conversation as background, but not your thinking. Do not change files yourself while the plan runs.',
+      'A plan that is not right (an unknown member or key, a key used twice, tasks that wait for each other) is refused as a whole, with the reason. Limits: 16 tasks per message, 30 minutes per task, 2 hours in all.',
+      ...(SLICE_S > 0 ? ['If the plan has not ended, the tool gives you a ticket: call assign_plan again with that ticket, as often as it asks.'] : []),
+    ].join('\n'),
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        tasks: {
+          type: 'array', minItems: 1, maxItems: 16,
+          items: {
+            type: 'object', additionalProperties: false, required: ['key'],
+            properties: {
+              key: { type: 'string', description: 'A short name for this task inside the plan, e.g. "page"' },
+              member: { type: 'string', description: 'The member: its id, its name, or a role' },
+              task: { type: 'string', description: 'The task, in full' },
+              title: TITLE,
+              after: { type: 'array', items: { type: 'string' }, description: 'Keys of the tasks that must be done first' },
+              reviewer: REVIEWER, task_id: TASK_ID,
+            },
+          },
+        },
+        ticket: { type: 'string', description: 'Only to keep waiting: the ticket a previous call gave you' },
+      },
+    },
+    annotations: { title: 'Assign a plan', readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  };
 }
 
 function assignTool() {
@@ -137,6 +206,7 @@ function assignTool() {
       properties: {
         member: { type: 'string', description: 'The member: its id, its name, or a role' },
         task: { type: 'string', description: 'The task, in full' },
+        title: TITLE, reviewer: REVIEWER, task_id: TASK_ID,
         wait: { type: 'boolean', description: 'false: do not wait; the result comes back by itself when it is done' },
         ticket: { type: 'string', description: 'Only to wait for a result: the ticket a previous call gave you' },
       },
@@ -157,7 +227,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       return;
     case 'ping': if (isReq) send({ id, result: {} }); return;
     case 'tools/list':
-      send({ id, result: { tools: [...(TEAM.length ? [assignTool()] : []), ...(WHO.length ? [{
+      send({ id, result: { tools: [...(TEAM.length ? [assignTool(), planTool()] : []), ...(WHO.length ? [{
         name: TOOL,
         description: `Ask a colleague for a second opinion: ${list}. Your colleagues can read this project but only read and advise; they change nothing, and their answer comes back to you here. An answer can take several minutes, so ask when a second opinion is worth the wait: a decision with trade-offs, a review of your plan or change, a bug you are stuck on. Say in the question what you need and what you already know.${SLICE_S > 0 ? ' If the answer is not ready, the tool gives you a ticket: call it again with that ticket, as often as it asks, until the answer comes.' : ''}`,
         inputSchema: {
@@ -173,6 +243,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       return;
     case 'tools/call':
       if (m.params?.name === 'assign' && TEAM.length) { send({ id, result: await assign(m.params?.arguments, m.params?._meta?.progressToken) }); return; }
+      if (m.params?.name === 'assign_plan' && TEAM.length) { send({ id, result: await assignPlan(m.params?.arguments, m.params?._meta?.progressToken) }); return; }
       if (m.params?.name !== TOOL || !WHO.length) { send({ id, error: { code: -32602, message: `unknown tool ${m.params?.name}` } }); return; }
       send({ id, result: await call(m.params?.arguments, m.params?._meta?.progressToken) });
       return;

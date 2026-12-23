@@ -610,6 +610,7 @@ const COLLEAGUE_IN_BOX = '/run/aiws/colleague-mcp.ts';
 const COLLEAGUE_SOCK_IN_BOX = '/run/aiws/colleague.sock';
 export const PROVIDER_NAMES: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
 const QUESTION_MAX = 20_000;
+const PLAN_MAX = 16;                              // tasks in one assign_plan; the engine refuses more in words
 
 export interface Colleagues {
   server: McpServer | null; binds: Bind[]; close(): void;
@@ -626,14 +627,16 @@ export function withColleagues<T extends { servers: McpServer[]; binds: Bind[]; 
 
 export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: TurnCore, sliceS = 0): Promise<Colleagues> {
   const who = (req.colleagues ?? []).filter(c => c in PROVIDER_NAMES);
-  // Team mode, the lead only: assign(member, task, wait?). A member's own turn has no such tool.
+  // Team mode, the lead only: assign(member, task, wait?) and assign_plan(tasks). A member's own turn has no such tool.
   const team = req.team?.lead ? (req.team.others ?? []) : [];
   if (!who.length && !team.length) return { server: null, binds: [], close() {}, undelivered: async () => null };
   const dir = turnDir(deps, req.turnId);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const host = process.platform === 'win32' ? `\\\\.\\pipe\\aiws-colleague-${process.pid}-${localId('c')}` : path.join(dir, 'colleague.sock');
   if (process.platform !== 'win32') fs.rmSync(host, { force: true });
-  type Ask = { label: string; kind: 'ask' | 'assign'; done: { text: string; failed: boolean } | null; waiters: Set<() => void>; started: number; delivered: boolean };
+  // The largest request: a question, or a plan with every task as long as it can be.
+  const requestMax = QUESTION_MAX * 4 * (team.length ? PLAN_MAX + 1 : 1);
+  type Ask = { label: string; kind: 'ask' | 'assign' | 'plan'; done: { text: string; failed: boolean } | null; waiters: Set<() => void>; started: number; delivered: boolean };
   const asks = new Map<string, Ask>();
   const srv = net.createServer(conn => {
     conn.setEncoding('utf8');
@@ -642,32 +645,50 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
     conn.on('error', () => {});
     conn.on('data', (d: string) => {
       buf += d;
-      if (buf.length > QUESTION_MAX * 4) { conn.destroy(); return; }
+      if (buf.length > requestMax) { conn.destroy(); return; }
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         let m: any; try { m = JSON.parse(line); } catch { continue; }
         let ticket = typeof m.ticket === 'string' && asks.has(m.ticket) ? m.ticket : '';
-        if (m?.op === 'assign') {
+        if (m?.op === 'assign_plan' && !ticket) {
+          if (!team.length) { reply({ id: m?.id, done: true, failed: true, text: 'only the lead of a team can assign work' }); continue; }
+          // Passed on as it is: the engine checks the whole plan and answers with one plain sentence when it is not right.
+          const tasks: any[] = Array.isArray(m.tasks) ? m.tasks : [];
+          ticket = localId('plan');
+          const a: Ask = { label: 'The plan', kind: 'plan', done: null, waiters: new Set(), started: Date.now(), delivered: false };
+          asks.set(ticket, a);
+          const names = tasks.map(t => String(t?.title || t?.task || t?.task_id || t?.key || '').trim().split('\n')[0].slice(0, 80)).filter(Boolean);
+          const title = `Assigned a plan of ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}: ${names.join('; ')}`;
+          core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: 'running' });
+          core.onAnswer(ticket, (text, failed) => {
+            a.done = { text, failed };
+            core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: failed ? 'failed' : 'done', output: capOutput(text) });
+            for (const w of [...a.waiters]) w();
+          });
+          core.emit({ type: 'assign_plan', id: ticket, tasks });
+        } else if (m?.op === 'assign' || m?.op === 'assign_plan') {
           if (!team.length) { reply({ id: m?.id, done: true, failed: true, text: 'only the lead of a team can assign work' }); continue; }
           if (!ticket) {
             const to = String(m.to ?? '');
+            const taskId = typeof m.taskId === 'string' && m.taskId ? m.taskId : null; // goes on with a stored task: member and text are known
             const mate = team.find(t => t.id === to) ?? team.find(t => t.role === to);
-            if (!mate) { reply({ id: m.id, done: true, failed: true, text: 'that is not a member of this team' }); continue; }
+            if (!mate && !(taskId && !to)) { reply({ id: m.id, done: true, failed: true, text: 'that is not a member of this team' }); continue; }
             const task = String(m.task ?? '').trim().slice(0, QUESTION_MAX);
-            if (!task) { reply({ id: m.id, done: true, failed: true, text: 'there was no task' }); continue; }
-            const label = team.find(t => t.id === to)?.name ?? mate.title;
+            if (!task && !taskId) { reply({ id: m.id, done: true, failed: true, text: 'there was no task' }); continue; }
+            const label = team.find(t => t.id === to)?.name ?? mate?.title ?? 'The member';
             ticket = localId('assign');
             const a: Ask = { label, kind: 'assign', done: null, waiters: new Set(), started: Date.now(), delivered: false };
             asks.set(ticket, a);
-            const title = `Assigned ${label}: ${task.replace(/\s+/g, ' ')}`;
+            const title = taskId ? `Continued ${mate ? `with ${label}` : 'a task'}: ${taskId}` : `Assigned ${label}: ${task.replace(/\s+/g, ' ')}`;
             core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: 'running' });
             core.onAnswer(ticket, (text, failed) => {
               a.done = { text, failed };
               core.emit({ type: 'tool', id: ticket, kind: 'other', title: shortTitle(title), status: failed ? 'failed' : 'done', output: capOutput(text) });
               for (const w of [...a.waiters]) w();
             });
-            core.emit({ type: 'assign', id: ticket, to, task, wait: m.wait !== false });
+            const more = Object.fromEntries((['title', 'reviewer'] as const).flatMap(k => (typeof m[k] === 'string' && m[k].trim() ? [[k, m[k].trim().slice(0, 500)]] : [])));
+            core.emit({ type: 'assign', id: ticket, to, task, wait: m.wait !== false, ...more, ...(taskId ? { taskId } : {}) });
           }
         } else if (!ticket) {
           const to = String(m?.who ?? '');
@@ -688,13 +709,13 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
         }
         const a = asks.get(ticket)!;
         const id = m.id;
-        const send = () => { a.delivered = true; reply({ id, ticket, label: a.label, done: true, text: a.done!.text, failed: a.done!.failed }); };
+        const send = () => { a.delivered = true; reply({ id, ticket, label: a.label, kind: a.kind, done: true, text: a.done!.text, failed: a.done!.failed }); };
         if (a.done) { send(); continue; }
         let timer: NodeJS.Timeout | null = null;
         const w = () => { if (timer) clearTimeout(timer); a.waiters.delete(w); send(); };
         a.waiters.add(w);
         const waitMs = Number(m.waitMs) || 0;
-        if (waitMs > 0) timer = setTimeout(() => { a.waiters.delete(w); reply({ id, ticket, label: a.label, done: false, elapsedS: Math.round((Date.now() - a.started) / 1000) }); }, waitMs);
+        if (waitMs > 0) timer = setTimeout(() => { a.waiters.delete(w); reply({ id, ticket, label: a.label, kind: a.kind, done: false, elapsedS: Math.round((Date.now() - a.started) / 1000) }); }, waitMs);
       }
     });
   });
@@ -713,7 +734,7 @@ export async function openColleagues(deps: AdapterDeps, req: TurnRequest, core: 
     if (!open.length) return null;
     await Promise.all(open.map(a => a.done ? null : new Promise<void>(r => a.waiters.add(() => r()))));
     for (const a of open) a.delivered = true;
-    return open.map(a => a.kind === 'assign'
+    return open.map(a => a.kind === 'plan' ? a.done!.text : a.kind === 'assign'
       ? (a.done!.failed ? `${a.label} could not do the task: ${a.done!.text}.` : `${a.label} finished the task.\n\n${a.done!.text}`)
       : (a.done!.failed ? `${a.label} could not answer: ${a.done!.text}.` : `${a.label} answers:\n\n${a.done!.text}`)).join('\n\n');
   };

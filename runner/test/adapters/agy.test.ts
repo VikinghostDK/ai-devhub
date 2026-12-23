@@ -309,3 +309,14 @@ test('malformed locations and search words that leave the folder ask; plain ones
   assert.deepEqual(asked, ['bad', 'bad2', 'grep up', 'not a list']);
   assert.equal(answer(e, 'p4').outcome.optionId, 'allow');
 });
+
+test('the runner\'s own team tools need no approval; the same names from another server do', async () => {
+  for (const [tool, asked, option] of [['mcp_aiws_colleague_assign', 0, 'allow'], ['mcp_aiws_colleague_assign_plan', 0, 'allow'], ['mcp_other_assign_plan', 1, 'deny']] as const) {
+    const e = env();
+    const s = e.scenario([...head(), permission('p1', { toolCallId: 'c1', title: `Run ${tool}`, kind: 'other' }), { dir: '>', m: rpc({ id: 'p1' }) }, result()]);
+    const r = start(adapter(e, s), request(e.cwd), (ev, h) => { if (ev.type === 'approval') h.respond(ev.id, false); });
+    await timeout(r.handle.done);
+    assert.equal(r.approvals().length, asked, tool);
+    assert.deepEqual(answer(e, 'p1'), { outcome: { outcome: 'selected', optionId: option } }, tool);
+  }
+});

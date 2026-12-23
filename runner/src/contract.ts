@@ -92,12 +92,18 @@ export interface TurnRequest {
 // What a turn needs to reach a server. The private key never enters the sandbox: an ssh-agent made for the turn holds it.
 export interface ServerAccess { name: string; host: string; port: number; user: string; jump: string | null; note: string; keyFile: string; hostKeys: string[] }
 
+// One task of a lead's plan. after: keys of the same plan. task_id: continue that open task with its stored text (member and task are not needed then).
+export interface PlanItem { key: string; member?: string; task?: string; title?: string; after?: string[]; reviewer?: string; task_id?: string }
+
 export type ToolKind = 'command' | 'edit' | 'read' | 'search' | 'web' | 'mcp' | 'image' | 'other';
 export type TurnEvent =
   | { type: 'ask'; id: string; to: ProviderId; question: string }                    // lead mode: waits until answer() is called
-  | { type: 'assign'; id: string; to: string; task: string; wait: boolean }         // team mode, the lead only: to is a member id or a role id.
+  | { type: 'assign'; id: string; to: string; task: string; wait: boolean;          // team mode, the lead only: to is a member id or a role id.
+      title?: string; reviewer?: string; taskId?: string }                        // taskId: continue that open task with its stored text; to and task may be ''
                                                                                   // wait: the result comes with answer(id, …); not waiting: answer(id, ticket text) at once, and
                                                                                   // the result later as a follow-up (the same way a late colleague's answer reaches the lead)
+  | { type: 'assign_plan'; id: string; tasks: PlanItem[] }                        // team mode, the lead only: all of it at once; one answer(id, …) when all of it has ended.
+                                                                                  // As the lead gave it: the engine checks it and refuses the whole plan when it is not right
   | { type: 'session'; nativeSessionId: string }                                  // as soon as it is known
   | { type: 'text'; delta: string }
   | { type: 'thinking'; delta: string }                                           // summaries only, when the vendor sends them
@@ -183,6 +189,23 @@ export interface Message {
   note: string | null;              // why it ended, in plain words, when status is not done
   createdAt: number; finishedAt: number | null;
 }
+// Team mode: a task the lead handed out. It outlives the answer it was made in: what is not done can be resumed.
+export type TaskState = 'waiting' | 'queued' | 'running' | 'reviewing' | 'done' | 'failed' | 'limit' | 'signed_out' | 'stopped' | 'interrupted' | 'blocked';
+// waiting: for other tasks; queued: for a free place; blocked: a task it needs did not finish, so it never started. Open means: not done.
+export interface TeamTask {
+  id: string; conversationId: string;
+  group: string;                    // of the lead's answer; a resumed plan keeps it
+  title: string;                    // given by the lead, else the first line of the task; at most 80 characters
+  task: string; member: string;     // the member's id
+  after: string[];                  // ids of the tasks it needs
+  state: TaskState; reason: string | null;
+  resetsAt: number | null;          // state limit: when the vendor says it resets (unix ms)
+  review: { by: string; round: number; max: number; verdict: 'approved' | 'changes' | null } | null;   // by: the member's id; round: how often it went back so far (0 at first), at most max
+  messageIds: string[];             // every work message made for it, in order, reviews included
+  createdAt: number; finishedAt: number | null;
+}
+// Set only for the newest group, with no newer message from the person, nothing running and at least one open task.
+export interface TeamResume { group: string; open: number; reason: string | null }   // reason: why it cannot go on now; null: it can
 export interface Approval {
   id: string; conversationId: string; messageId: string; provider: ProviderId; kind: ToolKind; title: string; detail: string;
   member: string | null;            // team mode: the member whose turn asks; null otherwise
@@ -232,7 +255,7 @@ export interface GitState {
 }
 export interface GitDiff { file: GitFile; before: string | null; after: string | null }   // null: not there on that side, binary or too large
 // GET /conversations/:id. Load this, then open the stream with ?after=<cursor>.
-export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number }
+export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number; team: { tasks: TeamTask[]; resume: TeamResume | null } }
 
 // Stream: SSE, "id: <seq>", "event: <name>", "data: <json>", plus ": keepalive" every 15 s.
 export type StreamEvent =
@@ -243,6 +266,8 @@ export type StreamEvent =
   | { event: 'file'; data: { messageId: string; file: FileRef } }
   | { event: 'approval'; data: Approval }                                         // pending, then its final state
   | { event: 'conversation'; data: Conversation }
+  | { event: 'task'; data: TeamTask }                                             // on every change; replaces the task with the same id
+  | { event: 'resume'; data: { resume: TeamResume | null } }                      // when it changes
   | { event: 'limits'; data: { provider: ProviderId; limits: LimitWindow[] } };
 
 /* HTTP API, on a unix socket per category. JSON in and out; errors are {error:{code,message}} with a 4xx/5xx status.
@@ -265,6 +290,8 @@ export type StreamEvent =
    DELETE /conversations/:id           204; refused with 409 while busy
    POST   /conversations/:id/messages  {text, files?: string[], image?: 'chatgpt'|'gemini'} -> 202 {message}; 409 while busy
    POST   /conversations/:id/stop      202
+   POST   /conversations/:id/resume    {group, members?: {taskId: memberId}} -> 202 Message: the lead's new answer in the same group, with fresh limits.
+                                      members hands open tasks to someone else first. 409 busy | stale | cannot_resume (the message says why); 400 bad_member
    POST   /conversations/:id/files     raw body, headers Content-Type and X-Filename (URI-encoded) -> FileRef; max 50 MB
    GET    /conversations/:id/changes   {reviews: Review[]}, oldest first; answers that changed nothing are not listed
    GET    /conversations/:id/changes/:messageId?path=   ChangeDetail of one file

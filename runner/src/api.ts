@@ -425,6 +425,7 @@ export function createApi(engine: Engine, o: ApiOptions) {
           return send(res, 202, { message: engine.postMessage(id, b) });
         }
         if (seg[2] === 'stop' && m === 'POST') { engine.stop(id); return send(res, 202, {}); }
+        if (seg[2] === 'resume' && m === 'POST') { const b = await body(); return send(res, 202, engine.resumeTeam(id, b)); }
         if (seg[2] === 'files' && m === 'POST') return upload(req, res, id);
         if (seg[2] === 'events' && m === 'GET') return stream(req, res, id, url);
         if (seg[2] === 'changes' && m === 'GET') return send(res, 200, engine.listChanges(id));

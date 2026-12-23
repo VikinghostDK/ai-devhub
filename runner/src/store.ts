@@ -6,8 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   Approval, Conversation, FileRef, FileSummary, McpServer, Member, MemoryEntry, Message, Mode, Participant, ProjectMemory, ProviderId, Role, Team, ToolRun,
 } from './contract.ts';
+import type { StoredTask } from './plan.ts';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 export interface StoredEvent { seq: number; conversationId: string; messageId: string | null; event: string; data: unknown }
 // root: the folder the file lives in, as an /fs path: "projects/<name>" or "conversations/<id>".
@@ -193,7 +194,22 @@ const SCHEMA_V13 = `
     PRIMARY KEY (message_id, path))
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13]; // MIGRATIONS[i] takes a database from version i to i + 1
+// Version 14: the tasks a team's lead hands out (plan.ts). stage, started, told, result_id and findings_id are the
+// runner's own, for going on later. Older answers have none. Gone with the conversation.
+const SCHEMA_V14 = `
+  CREATE TABLE team_tasks (
+    n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL, title TEXT NOT NULL, task TEXT NOT NULL, member TEXT NOT NULL, after_ids TEXT NOT NULL,
+    state TEXT NOT NULL, reason TEXT, resets_at INTEGER, review TEXT, message_ids TEXT NOT NULL,
+    created_at INTEGER NOT NULL, finished_at INTEGER,
+    writes INTEGER NOT NULL, stage TEXT NOT NULL, started INTEGER NOT NULL, told INTEGER NOT NULL,
+    result_id TEXT, findings_id TEXT);
+  CREATE INDEX team_tasks_conv ON team_tasks(conversation_id, n);
+  CREATE INDEX team_tasks_state ON team_tasks(state)
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14]; // MIGRATIONS[i] takes a database from version i to i + 1
 
 export class Store {
   db: DatabaseSync;
@@ -854,6 +870,59 @@ export class Store {
   unfinishedMessages(): StoredMessage[] {
     return (this.db.prepare("SELECT * FROM messages WHERE status IN ('running', 'queued') ORDER BY n").all() as Row[])
       .map((r) => this.toMessage(r));
+  }
+
+  // ---- team mode: tasks ---------------------------------------------------------------------
+  private toTask(r: Row): StoredTask {
+    return {
+      id: r.id, conversationId: r.conversation_id, group: r.group_id, title: r.title, task: r.task, member: r.member,
+      after: JSON.parse(r.after_ids) as string[], state: r.state, reason: r.reason ?? null, resetsAt: r.resets_at ?? null,
+      review: r.review ? JSON.parse(r.review) : null, messageIds: JSON.parse(r.message_ids) as string[],
+      createdAt: Number(r.created_at), finishedAt: r.finished_at ?? null,
+      writes: !!r.writes, stage: r.stage, started: !!r.started, told: !!r.told, resultId: r.result_id ?? null, findingsId: r.findings_id ?? null,
+    };
+  }
+
+  putTask(t: StoredTask): void {
+    this.db.prepare(`INSERT INTO team_tasks (id, conversation_id, group_id, title, task, member, after_ids, state, reason, resets_at, review, message_ids,
+        created_at, finished_at, writes, stage, started, told, result_id, findings_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET member = excluded.member, after_ids = excluded.after_ids, state = excluded.state, reason = excluded.reason,
+        resets_at = excluded.resets_at, review = excluded.review, message_ids = excluded.message_ids, finished_at = excluded.finished_at,
+        writes = excluded.writes, stage = excluded.stage, started = excluded.started, told = excluded.told,
+        result_id = excluded.result_id, findings_id = excluded.findings_id`)
+      .run(t.id, t.conversationId, t.group, t.title, t.task, t.member, JSON.stringify(t.after), t.state, t.reason, t.resetsAt,
+        t.review ? JSON.stringify(t.review) : null, JSON.stringify(t.messageIds), t.createdAt, t.finishedAt,
+        t.writes ? 1 : 0, t.stage, t.started ? 1 : 0, t.told ? 1 : 0, t.resultId, t.findingsId);
+  }
+
+  // In the order they were given; group: only that answer's.
+  listTasks(conversationId: string, group?: string): StoredTask[] {
+    const rows = group === undefined
+      ? this.db.prepare('SELECT * FROM team_tasks WHERE conversation_id = ? ORDER BY n').all(conversationId)
+      : this.db.prepare('SELECT * FROM team_tasks WHERE conversation_id = ? AND group_id = ? ORDER BY n').all(conversationId, group);
+    return (rows as Row[]).map((r) => this.toTask(r));
+  }
+
+  unfinishedTasks(): StoredTask[] {
+    return (this.db.prepare("SELECT * FROM team_tasks WHERE state IN ('waiting', 'queued', 'running', 'reviewing') ORDER BY n").all() as Row[]).map((r) => this.toTask(r));
+  }
+
+  // What each conversation's pages were last told about resuming, as JSON.
+  lastResumes(): Map<string, string> {
+    const rows = this.db.prepare("SELECT conversation_id, data FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE event = 'resume' GROUP BY conversation_id)").all() as Row[];
+    return new Map(rows.map((r) => [r.conversation_id, JSON.stringify(JSON.parse(r.data).resume)]));
+  }
+
+  // The newest group with tasks and the lead that answered, when the person has written nothing since.
+  newestTeamGroup(conversationId: string): { group: string; lead: string | null } | null {
+    const t = this.db.prepare('SELECT group_id FROM team_tasks WHERE conversation_id = ? ORDER BY n DESC LIMIT 1').get(conversationId) as Row | undefined;
+    if (!t) return null;
+    const m = this.db.prepare("SELECT n, member FROM messages WHERE conversation_id = ? AND group_id = ? AND part = 'answer' ORDER BY n DESC LIMIT 1")
+      .get(conversationId, t.group_id) as Row | undefined;
+    if (!m) return null;
+    const later = this.db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND author = 'user' AND n > ? LIMIT 1").get(conversationId, m.n);
+    return later ? null : { group: t.group_id, lead: m.member ?? null };
   }
 
   // ---- team mode: roles and saved teams -----------------------------------------------------

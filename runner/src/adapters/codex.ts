@@ -380,7 +380,7 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
           const meta = isObj(params._meta) ? params._meta as any : {};
           const fields = isObj(params.requestedSchema) && isObj((params.requestedSchema as any).properties) ? Object.keys((params.requestedSchema as any).properties) : [];
           // Our own colleague tool: asking changes nothing, so no question to the owner.
-          if (meta.codex_approval_kind === 'mcp_tool_call' && params.serverName === COLLEAGUE_SERVER && (meta.tool_name === COLLEAGUE_TOOL_NAME || meta.tool_name === 'assign')) { r.respond(id, { action: 'accept', content: {}, _meta: null }); return; }
+          if (meta.codex_approval_kind === 'mcp_tool_call' && params.serverName === COLLEAGUE_SERVER && [COLLEAGUE_TOOL_NAME, 'assign', 'assign_plan'].includes(meta.tool_name as string)) { r.respond(id, { action: 'accept', content: {}, _meta: null }); return; }
           if (meta.codex_approval_kind !== 'mcp_tool_call' || typeof meta.tool_name !== 'string' || (params.mode !== undefined && params.mode !== null && params.mode !== 'form') || fields.length) {
             r.respond(id, { action: 'decline', content: null, _meta: null });
             return;

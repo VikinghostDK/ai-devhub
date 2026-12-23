@@ -1,10 +1,10 @@
 // Turn order, what each AI is told, approvals, bypass, stop, restart recovery and shutdown.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, mkdirSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, ProjectMemory, ProviderId, ProviderStatus,
-  ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
+  Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, PlanItem, ProjectMemory, ProviderId, ProviderStatus,
+  TaskState, TeamResume, ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
 } from './contract.ts';
 import { Changes, looksRemote } from './changes.ts';
 import type { PendingReview } from './changes.ts';
@@ -21,6 +21,13 @@ import { Servers } from './servers.ts';
 import { Skills } from './skills.ts';
 import { SignIns } from './signin.ts';
 import { ChunkedUploads } from './uploads.ts';
+import {
+  TASK_MAX, afterReview, checkPlan, continueProblem, handOverProblem, isLive, isOpen, missingDependency, newReview, resumeProblem,
+  reviewerProblem, settleWaiting, taskOut, titleOf, verdictOf, whoIs,
+} from './plan.ts';
+import type { PlanContext, Planned, Stage, StoredTask } from './plan.ts';
+import { assignResult, planResult, resumeText, reviewPrompt, workPrompt } from './team-text.ts';
+import type { Report } from './team-text.ts';
 import { ASSIGN_MS, MAX_ASSIGNS, MAX_READERS, Roles, TEAM_MS, Teams, checkMembers } from './team.ts';
 import type { StoredEvent, StoredFile, StoredMessage, Store } from './store.ts';
 
@@ -69,7 +76,14 @@ interface Step { provider: ProviderId; model: string; effort: string | null; wri
 // Team mode, per message from the person. The lead's turn holds the folder's write lock; a writing member works
 // only while the lead waits inside its assign call, and gets the lock lent for that time (one writer at a time:
 // a second waiting writer queues). Reading members run read-only, at most MAX_READERS at once, beside it.
+// Every assignment is a stored task; what may start and what blocks what is decided in plan.ts. A task's state, its
+// events and its messages always change in one transaction.
 interface TeamRun {
+  tasks: Map<string, StoredTask>;   // every task of the group, those of earlier answers too
+  batches: Batch[];
+  closing: Closing | null;      // set once the lead's answer is ending: nothing new starts
+  timeUp: string | null;        // the message's time is used up, in words
+
   members: Member[];
   assigns: number;
   deadline: number;
@@ -79,6 +93,18 @@ interface TeamRun {
   readers: Set<Turn>;
   readQueue: Turn[];
 }
+
+// One call of assign or assign_plan: it is answered once, when all of its tasks have ended.
+interface Batch {
+  askId: string; lead: Turn; plan: boolean; answered: boolean;
+  given: boolean;               // the lead could still read the answer
+  ids: string[]; keys: Map<string, string>;          // task id -> its key in the plan
+  cut: Map<string, { why: string; other: boolean }>; // continued tasks: why they were cut off, and whether somebody else began them
+  why: string | null;           // assign: why the member could not finish
+}
+// How unfinished tasks end with the lead's answer. provider: the lead's AI when it is at its limit; its tasks say so.
+interface Closing { state: 'stopped' | 'interrupted'; reason: string; provider: ProviderId | null; resetsAt: number | null }
+interface Work { task: StoredTask; step: Stage; batch: Batch }
 
 interface Run {
   convId: string;
@@ -97,6 +123,7 @@ interface Run {
   stagedPending: boolean;       // attachments still to be placed before a read-only turn can see them
   leftOut: string[];            // compare: why an answer is not in the merge
   team: TeamRun | null;         // team mode
+  resume: { why: string | null } | null;     // the lead goes on with unfinished tasks; why its last answer ended
   memory: string;               // the project's memory as it was when the message was sent: the same for every turn; '' without
 }
 export const MAX_ASKS = 6;      // per lead turn
@@ -114,6 +141,7 @@ interface Turn {
   parent: Turn | null;          // advice: the lead that asked
   askId: string | null;
   askTimer: ReturnType<typeof setTimeout> | null;
+  work: Work | null;            // a member's work or review: its task
   askFailure: string | null;    // why an advice or a member's work is not used (too slow, out of time)
   filesBefore: Map<string, number> | null;   // a writing member: the folder's files when it started (to list what it changed)
   filesAfter: Map<string, number> | null;    // ... and when it ended
@@ -193,6 +221,9 @@ export class Engine {
   private lastLimitsAsk = new Map<ProviderId, number>();
   private limitsRetry = new Map<ProviderId, { idx: number; timer: ReturnType<typeof setTimeout> | null }>();
   limitedUntil = new Map<ProviderId, number>(); // an AI that hit its plan limit, until it resets
+  private limitResets = new Map<ProviderId, number | null>();   // ... as the vendor said it (unix ms); null: it did not
+  private limitTimer: ReturnType<typeof setTimeout> | null = null;
+  private resumeShown = new Map<string, string>();              // what pages were last told about resuming, as JSON
   userLabel: string;
   now: () => number;
 
@@ -268,7 +299,10 @@ export class Engine {
     const now = this.now();
     const msgs = this.store.unfinishedMessages();
     const approvals = this.store.pendingApprovals();
+    const tasks = this.store.unfinishedTasks();
+    this.resumeShown = this.store.lastResumes();
     this.store.tx(() => {
+      for (const t of tasks) this.endTask(t, 'interrupted', 'The runner restarted while this was open. It was not run again.');
       for (const m of msgs) {
         this.store.materialize(m.id);
         this.store.setMessageStatus(m.id, 'interrupted', 'The runner restarted while this was running. It was not run again.', now);
@@ -278,6 +312,7 @@ export class Engine {
         this.store.setApprovalState(a.id, 'expired');
         this.emit(a.conversationId, a.messageId, 'approval', this.approvalOut({ ...a, state: 'expired' }));
       }
+      for (const id of new Set([...this.resumeShown.keys(), ...tasks.map((t) => t.conversationId)])) this.publishResume(id);
     });
     return msgs.length;
   }
@@ -453,6 +488,7 @@ export class Engine {
       this.statusCache.set(s.id, { ...s, limits: limits.length ? limits : old?.limits ?? [] });
     }
     this.retryEmptyLimits();
+    this.refreshResumes();
     return this.providerList();
   }
 
@@ -687,6 +723,7 @@ export class Engine {
       if (moved) this.folderMoved(id, moved.from, moved.to);
     });
     const out = this.publishConversation(id);
+    this.publishResume(id);
     if (f.bypass === true) this.allowPending(id);
     return out;
   }
@@ -710,6 +747,7 @@ export class Engine {
     this.getConversation(id);
     if (this.runs.has(id)) throw new ApiError(409, 'busy', 'The conversation is running. Stop it first.');
     this.store.deleteConversation(id);
+    this.resumeShown.delete(id);
     this.closeStreams(id);
     rmSync(this.convDir(id), { recursive: true, force: true });
     rmSync(this.stagingDir(id), { recursive: true, force: true });
@@ -717,11 +755,13 @@ export class Engine {
 
   snapshot(id: string) {
     const c = this.getConversation(id);
+    const resume = this.publishResume(id);
     return {
       conversation: c,
       messages: this.store.listMessages(id).map((m) => this.messageOut(m)),
       approvals: this.store.approvalsFor(id).map((a) => this.approvalOut(a)),
       cursor: this.store.maxSeq(),
+      team: { tasks: this.store.listTasks(id).map(taskOut), resume },
     };
   }
 
@@ -758,7 +798,7 @@ export class Engine {
     try {
       const group = turn.run.group;
       const tools = this.store.listMessages(turn.convId)
-        .filter((m) => m.id === turn.messageId || (group && m.group === group && (m.part === 'work' || m.part === 'advice')))
+        .filter((m) => m.id === turn.messageId || (group && m.group === group && m.n > turn.n && (m.part === 'work' || m.part === 'advice')))
         .flatMap((m) => m.tools);
       this.changes.complete(review, {
         conversationId: turn.convId, messageId: turn.messageId, member: turn.step.member?.name ?? null,
@@ -830,7 +870,7 @@ export class Engine {
     if (this.projectBusy(name)) throw new ApiError(409, 'busy', 'An AI is working in this project. Try again when it is done.');
     const t = this.files.trashProject(name);
     this.store.tx(() => {
-      for (const id of this.store.detachProject(name, t.id)) this.publishConversation(id);
+      for (const id of this.store.detachProject(name, t.id)) { this.publishConversation(id); this.publishResume(id); }
     });
   }
 
@@ -853,6 +893,7 @@ export class Engine {
       for (const r of this.store.reattachProject(trashId, name)) {
         if (r.from !== name) this.folderMoved(r.id, this.files.absRoot(`projects/${r.from}`), this.files.absRoot(`projects/${name}`));
         this.publishConversation(r.id);
+        this.publishResume(r.id);
       }
     });
   }
@@ -1008,10 +1049,7 @@ export class Engine {
       title: conv.title, participants: conv.participants.map((p) => ({ ...p })), group: kind === 'steps' ? null : randomUUID(),
       cutoffN: 0, stagedPending: fileIds.length > 0, leftOut: [],
       memory: conv.project ? memoryText(this.store.projectMemory(conv.project).entries, this.userLabel) : '',
-      team: kind === 'team' ? {
-        members: conv.members.map((m) => ({ ...m })), assigns: 0, deadline: now + this.teamTotalMs, timer: null,
-        writer: null, writeQueue: [], readers: new Set(), readQueue: [],
-      } : null,
+      team: kind === 'team' ? this.teamRun(conv, now, []) : null, resume: null,
     };
     this.runs.set(convId, run); // from here on the conversation is busy; this all happens in one tick
     let userMsg!: Message;
@@ -1028,6 +1066,7 @@ export class Engine {
       if (f.title) run.title = f.title;
       userMsg = this.publishMessage(m.id, false);
       this.publishConversation(convId);
+      this.publishResume(convId);
     });
     if (kind === 'compare') this.startCompare(run);
     else if (kind === 'lead') this.startLead(run);
@@ -1132,91 +1171,366 @@ export class Engine {
       && !/^[\p{L}\p{N}_-]/u.test(input.slice(alias.length + 1)))?.member ?? null;
   }
 
+  private teamRun(conv: Conversation, now: number, tasks: StoredTask[]): TeamRun {
+    return {
+      members: conv.members.map((m) => ({ ...m })), assigns: 0, deadline: now + this.teamTotalMs, timer: null,
+      writer: null, writeQueue: [], readers: new Set(), readQueue: [],
+      tasks: new Map(tasks.map((t) => [t.id, t])), batches: [], closing: null, timeUp: null,
+    };
+  }
+
   // The first member leads: it takes the message and may assign. Everything of the message stops after the total time.
-  private startTeam(run: Run): void {
+  private startTeam(run: Run, t = this.newTurn(run, this.memberStep(run.team!.members[0]), { role: 'main', part: 'answer' })): void {
     const team = run.team!;
-    const lead = team.members[0];
-    const t = this.newTurn(run, this.memberStep(lead), { role: 'main', part: 'answer' });
     run.current = t;
     team.timer = setTimeout(() => {
+      team.timeUp = `The team's time for this message (${Math.round(this.teamTotalMs / 60_000)} minutes) was used up.`;
+      if (!team.closing) {
+        this.store.tx(() => {
+          for (const x of team.tasks.values()) if (x.state === 'waiting') this.endTask(x, 'interrupted', team.timeUp);
+        });
+      }
       for (const w of [...run.extras]) {
         if (w.role !== 'work') continue;
         w.askFailure = `the team's time for this message (${Math.round(this.teamTotalMs / 60_000)} minutes) is used up`;
         this.stopTurn(w);
       }
+      this.answerBatches(run);
     }, Math.max(0, team.deadline - this.now()));
     team.timer.unref?.();
     this.queueTurn(t);
   }
 
-  // Who an assignment goes to: a member id, a role (a free holder first) or a member's name.
-  private assignee(run: Run, to: string): Member | null {
-    const team = run.team!;
-    const norm = (s: string) => s.toLowerCase().trim().replace(/\s+/g, '-');
-    const want = norm(String(to ?? ''));
-    // In the adapter's order: a member id, then a role (a free holder first), then a member's name.
-    const byId = team.members.find((m) => m.id === to);
-    if (byId) return byId;
-    const holders = team.members.filter((m) => m.role === want);
-    if (holders.length) {
-      const busy = new Set([...run.extras].filter((t) => t.role === 'work' && t.state !== 'ended').map((t) => t.step.member?.id));
-      return holders.find((m) => !busy.has(m.id) && m.id !== team.members[0].id) ?? holders.find((m) => m.id !== team.members[0].id) ?? holders[0];
+  // How many tasks each member has now.
+  private memberLoad(team: TeamRun): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const t of team.tasks.values()) {
+      if (!isLive(t)) continue;
+      const id = t.state === 'reviewing' && t.review ? t.review.by : t.member;
+      out.set(id, (out.get(id) ?? 0) + 1);
     }
-    return team.members.find((m) => norm(m.name) === want) ?? null;
+    return out;
   }
 
+  private planContext(team: TeamRun): PlanContext {
+    return {
+      members: team.members, writes: (m) => this.memberWrites(m), tasks: team.tasks, load: this.memberLoad(team),
+      max: this.teamMaxAssigns, left: this.teamMaxAssigns - team.assigns, newId: () => `task-${randomBytes(6).toString('hex')}`,
+    };
+  }
+
+  private memberWrites(m: Member): boolean { return this.roles.get(m.role)?.writes ?? true; }
+
+  private limitedNow(p: ProviderId): boolean { return (this.limitedUntil.get(p) ?? 0) > this.now(); }
+
+  // Only the lead's own turn may hand out work; null when this one may.
+  private notLead(turn: Turn): string | null {
+    const team = turn.run.team;
+    return !team || turn.role !== 'main' || turn.step.member?.id !== team.members[0].id ? 'Only the lead can assign work.' : null;
+  }
+
+  private timeIsUp(team: TeamRun): boolean { return !!team.timeUp || this.now() >= team.deadline; }
+
   // An 'assign' from the lead. Every refusal is a plain sentence for the lead, never an error to retry.
-  private onAssign(turn: Turn, attempt: number, e: { id: string; to: string; task: string; wait: boolean }): void {
-    const reply = (text: string, failed: boolean) => setImmediate(() => {
-      if (turn.state !== 'ended' && attempt === turn.attempt) turn.handle?.answer?.(e.id, text, failed);
-    });
-    const refuse = (reason: string) => { reply(reason, true); };
+  private onAssign(turn: Turn, attempt: number, e: { id: string; to: string; task: string; wait: boolean; title?: string; reviewer?: string; taskId?: string }): void {
+    const refuse = (reason: string) => this.reply(turn, attempt, e.id, reason, true);
     const run = turn.run;
     const team = run.team;
-    if (!team || turn.role !== 'main' || turn.step.member?.id !== team.members[0].id) return refuse('Only the lead can assign work.');
-    if (typeof e.task !== 'string' || !e.task.trim()) return refuse('The task is empty: write what the member should do.');
-    const m = this.assignee(run, e.to);
+    const notLead = this.notLead(turn);
+    if (notLead || !team) return refuse(notLead ?? '');
+    const c = this.planContext(team);
+    if (e.taskId) {
+      const problem = continueProblem(c, e.taskId, e.to);
+      if (problem) return refuse(problem);
+    } else if (typeof e.task !== 'string' || !e.task.trim()) return refuse('The task is empty: write what the member should do.');
+    const existing = e.taskId ? team.tasks.get(e.taskId)! : null;
+    // In the adapter's order: a member id, then a role (a free holder first), then a member's name.
+    const m = existing ? team.members.find((x) => x.id === existing.member)! : whoIs(team.members, e.to, new Map([...c.load].map(([id]) => [id, 1])));
     if (!m) return refuse(`There is no member or role "${String(e.to ?? '').slice(0, 60)}" in this team. Members: ${team.members.slice(1).map((x) => `${x.name} (${x.role})`).join(', ') || 'none besides you'}.`);
     if (m.id === team.members[0].id) return refuse('That is you, the lead: do this part yourself.');
     if (team.assigns >= this.teamMaxAssigns) return refuse(`This message has had ${this.teamMaxAssigns} assignments, the most there can be. Finish with what you have.`);
-    if (this.now() >= team.deadline) return refuse(`The team's time for this message (${Math.round(this.teamTotalMs / 60_000)} minutes) is used up. Finish with what you have.`);
+    if (this.timeIsUp(team)) return refuse(`The team's time for this message (${Math.round(this.teamTotalMs / 60_000)} minutes) is used up. Finish with what you have.`);
     const label = `${m.name} (${LABELS[m.provider]})`;
     if (this.statusCache.get(m.provider)?.signedIn === false) return refuse(`${label} cannot work: ${LABELS[m.provider]} is signed out here. Do it yourself or give it to another member.`);
-    if ((this.limitedUntil.get(m.provider) ?? 0) > this.now()) return refuse(`${label} cannot work: ${LABELS[m.provider]} has reached its plan limit. Do it yourself or give it to another member.`);
+    if (this.limitedNow(m.provider)) return refuse(`${label} cannot work: ${LABELS[m.provider]} has reached its plan limit. Do it yourself or give it to another member.`);
     if (!this.adapters.has(m.provider)) return refuse(`${label} cannot work: ${LABELS[m.provider]} is not set up on this server.`);
-    const role = this.roles.get(m.role);
-    const writes = role?.writes ?? true;
     // A writer works only while the lead waits (the lead's own writing must not run beside it).
-    if (writes && e.wait === false) return refuse(`${label} writes in the folder, so it works while you wait: assign it again with wait true. Not waiting is for reading roles, which can work at the same time.`);
-    team.assigns++;
-    const w = this.newTurn(run, this.memberStep(m), {
-      role: 'work', part: 'work', beforeN: turn.n, revGiven: turn.n - 1, noBypass: !writes, parent: turn, askId: e.id,
-      task: e.task.toWellFormed().slice(0, 20_000), assignedBy: team.members[0].id,
+    if (this.memberWrites(m) && e.wait === false) return refuse(`${label} writes in the folder, so it works while you wait: assign it again with wait true. Not waiting is for reading roles, which can work at the same time.`);
+    const needs = missingDependency(existing, team.tasks);
+    if (needs) return refuse(`The task "${existing!.title}" needs "${needs.title}", which is not finished. Continue that first (task_id "${needs.id}"), or use assign_plan with both.`);
+    let reviewer: Member | null = null;
+    if (typeof e.reviewer === 'string' && e.reviewer.trim()) {
+      reviewer = whoIs(team.members, e.reviewer, c.load, m.id);
+      const wrong = reviewerProblem(c, m, reviewer, e.reviewer);
+      if (wrong) return refuse(wrong);
+    }
+    const task = existing?.task ?? e.task.toWellFormed().slice(0, TASK_MAX);
+    this.beginTasks(turn, e.id, false, [{
+      key: '', id: existing?.id ?? c.newId(), existing, member: m, task, title: existing?.title ?? titleOf(e.title, task), after: existing?.after ?? [], reviewer,
+    }]);
+  }
+
+  // A whole plan from the lead: all of it is right, or none of it starts.
+  private onAssignPlan(turn: Turn, attempt: number, e: { id: string; tasks: PlanItem[] }): void {
+    const refuse = (reason: string) => this.reply(turn, attempt, e.id, reason, true);
+    const team = turn.run.team;
+    const notLead = this.notLead(turn);
+    if (notLead || !team) return refuse(notLead ?? '');
+    if (this.timeIsUp(team)) return refuse(`The team's time for this message (${Math.round(this.teamTotalMs / 60_000)} minutes) is used up. Finish with what you have.`);
+    const plan = checkPlan(e.tasks, this.planContext(team));
+    if ('error' in plan) return refuse(plan.error);
+    this.beginTasks(turn, e.id, true, plan.tasks);
+  }
+
+  // Never from inside the adapter's emit(): the answer comes on the next turn of the event loop.
+  private reply(lead: Turn, attempt: number, askId: string, text: string, failed: boolean): void {
+    setImmediate(() => { if (lead.state !== 'ended' && attempt === lead.attempt) lead.handle?.answer?.(askId, text, failed); });
+  }
+
+  // ---- tasks (the rules are in plan.ts). Everything that changes one runs inside a transaction -------------------
+  private setTask(t: StoredTask, f: Partial<StoredTask>): void {
+    Object.assign(t, f);
+    this.store.putTask(t);
+    this.emit(t.conversationId, null, 'task', taskOut(t));
+  }
+
+  private endTask(t: StoredTask, state: TaskState, reason: string | null = null, resetsAt: number | null = null): void {
+    this.setTask(t, { state, reason, resetsAt, finishedAt: this.now() });
+  }
+
+  private beginTasks(lead: Turn, askId: string, plan: boolean, planned: Planned[]): void {
+    const run = lead.run;
+    const team = run.team!;
+    const batch: Batch = {
+      askId, lead, plan, answered: false, given: false, ids: planned.map((p) => p.id), keys: new Map(planned.map((p) => [p.id, p.key])), cut: new Map(), why: null,
+    };
+    team.batches.push(batch);
+    team.assigns += planned.length;
+    this.store.tx(() => {
+      for (const p of planned) {
+        const old = p.existing;
+        const review = p.reviewer && old?.review?.by !== p.reviewer.id ? newReview(p.reviewer.id) : old?.review ?? null;
+        if (old?.started && old.stage !== 'review') batch.cut.set(old.id, { why: old.reason ?? 'It did not finish.', other: this.lastAuthor(old) !== old.member });
+        const t: StoredTask = old ?? {
+          id: p.id, conversationId: run.convId, group: run.group!, title: p.title, task: p.task, member: p.member.id, after: [], state: 'waiting',
+          reason: null, resetsAt: null, review: null, messageIds: [], createdAt: this.now(), finishedAt: null,
+          writes: false, stage: 'work', started: false, told: false, resultId: null, findingsId: null,
+        };
+        Object.assign(t, { after: p.after, state: 'waiting', reason: null, resetsAt: null, finishedAt: null, review, writes: this.memberWrites(p.member) });
+        team.tasks.set(t.id, t);
+        this.store.putTask(t);
+      }
+      this.advance(run);
+      for (const id of batch.ids) { const t = team.tasks.get(id)!; if (t.state === 'waiting') this.setTask(t, {}); }
     });
+    this.answerBatches(run);
+    this.pumpTeam(run);
+  }
+
+  // Who wrote the last work message of a task (never its reviewer).
+  private lastAuthor(t: StoredTask): string {
+    return t.messageIds.map((id) => this.store.getMessage(id)?.member).filter((m) => m && m !== t.review?.by).at(-1) ?? t.member;
+  }
+
+  // Starts what is ready and blocks what cannot come any more, until nothing changes.
+  private advance(run: Run): void {
+    const team = run.team!;
+    for (;;) {
+      const { ready, blocked } = settleWaiting(team.tasks);
+      if (!ready.length && !blocked.length) return;
+      for (const b of blocked) this.endTask(team.tasks.get(b.id)!, 'blocked', `It needs "${team.tasks.get(b.by)?.title ?? 'another task'}", which did not finish.`);
+      for (const id of ready) this.queueStep(run, team.tasks.get(id)!);
+    }
+  }
+
+  // Why this AI cannot begin anything now; null when it can.
+  private unavailable(p: ProviderId): { state: TaskState; reason: string; resetsAt: number | null } | null {
+    if (!this.adapters.has(p)) return { state: 'failed', reason: `${LABELS[p]} is not set up on this server.`, resetsAt: null };
+    if (this.statusCache.get(p)?.signedIn === false) return { state: 'signed_out', reason: `${LABELS[p]} is signed out here.`, resetsAt: null };
+    if (this.limitedNow(p)) return { state: 'limit', reason: this.limitText(p), resetsAt: this.limitResets.get(p) ?? null };
+    return null;
+  }
+
+  private limitText(p: ProviderId): string {
+    const at = this.limitResets.get(p);
+    return `${LABELS[p]} has reached its plan limit.${at ? ` It resets at ${new Date(at).toISOString()}.` : ''}`;
+  }
+
+  // The next piece of a task: its work, the work again after a review, or the review. Gets its message and its place in the queue.
+  private queueStep(run: Run, t: StoredTask): void {
+    const team = run.team!;
+    const step = t.stage;
+    const lead = run.current;
+    if (team.closing || !lead) { this.closeTask(team, t); return; }
+    if (this.timeIsUp(team)) { this.endTask(t, 'interrupted', team.timeUp ?? 'The team\'s time for this message was used up.'); return; }
+    const batch = team.batches.findLast((b) => b.ids.includes(t.id))!;
+    const m = team.members.find((x) => x.id === (step === 'review' ? t.review!.by : t.member));
+    const out = !m ? { state: 'failed' as const, reason: 'The member is not in the team any more.', resetsAt: null } : this.unavailable(m.provider);
+    if (step === 'review') {
+      const why = out?.reason ?? (this.memberWrites(m!) ? 'It has a writing role now.' : null);
+      if (why) { this.notReviewed(t, m ? this.label(m) : 'The reviewer', why); return; }
+    } else if (out) { this.endTask(t, out.state, out.reason, out.resetsAt); return; }
+    const writes = step !== 'review' && this.memberWrites(m!);
+    const w = this.newTurn(run, { ...this.memberStep(m!), writable: writes }, {
+      role: 'work', part: 'work', beforeN: lead.n, revGiven: lead.n - 1, noBypass: !writes, parent: lead, askId: batch.askId,
+      task: step === 'review' ? `Review of "${t.title}"` : t.task, assignedBy: team.members[0].id,
+    });
+    w.work = { task: t, step, batch };
     run.extras.add(w);
+    this.setTask(t, {
+      state: step === 'review' ? 'reviewing' : 'queued', reason: null, resetsAt: null, finishedAt: null, messageIds: [...t.messageIds, w.messageId],
+      ...(step === 'review' ? { review: { ...t.review!, verdict: null } } : {}),
+    });
+    // assign counts the time in the queue too, as it always did; the pieces of a plan and of a review count from their start.
+    if (this.plainWork(w)) this.armWork(w);
+    if (!writes) team.readQueue.push(w);
+    else if (step === 'return') team.writeQueue.unshift(w);
+    else team.writeQueue.push(w);
+  }
+
+  private plainWork(w: Turn): boolean { return !w.work?.batch.plan && w.work?.step === 'work'; }
+
+  private label(m: Member): string { return `${m.name} (${LABELS[m.provider]})`; }
+
+  private armWork(w: Turn): void {
+    if (w.askTimer) return;
     w.askTimer = setTimeout(() => {
-      w.askFailure = `${label} took longer than ${Math.round(this.teamAssignMs / 60_000) || 1} minutes`;
+      w.askFailure = `${this.label(w.step.member!)} took longer than ${Math.round(this.teamAssignMs / 60_000) || 1} minutes`;
       this.stopTurn(w);
     }, this.teamAssignMs);
-    if (writes) team.writeQueue.push(w); else team.readQueue.push(w);
-    this.pumpTeam(run);
+  }
+
+  // The work is done, but nobody could look at it: never reported as approved.
+  private notReviewed(t: StoredTask, reviewer: string, why: string): void {
+    this.setTask(t, { review: { ...t.review!, verdict: null } });
+    this.endTask(t, 'done', `${reviewer} could not review this, so it is not approved: ${why}`);
+  }
+
+  // How a task ends with the lead's answer.
+  private closeTask(team: TeamRun, t: StoredTask): void {
+    const c = team.closing ?? { state: 'interrupted' as const, reason: 'The lead\'s answer ended before this was finished.', provider: null, resetsAt: null };
+    const id = t.stage === 'review' ? t.review!.by : t.member;
+    if (c.provider && team.members.find((m) => m.id === id)?.provider === c.provider) this.endTask(t, 'limit', this.limitText(c.provider), c.resetsAt);
+    else this.endTask(t, c.state, c.reason);
+  }
+
+  // Nothing new starts from here on. Tasks that only wait end now; queued and running ones with their turns.
+  private closeTeam(run: Run, c: Closing): void {
+    const team = run.team;
+    if (!team || team.closing) return;
+    team.closing = c;
+    this.store.tx(() => { for (const t of team.tasks.values()) if (t.state === 'waiting') this.closeTask(team, t); });
+  }
+
+  private leadClosing(turn: Turn, end: TurnEnd, note: string | null): Closing {
+    const c = (state: Closing['state'], reason: string): Closing => ({ state, reason, provider: null, resetsAt: null });
+    if (this.shuttingDown) return c('interrupted', 'The runner was shut down before this was finished. It was not run again.');
+    if (turn.run.stopped || turn.stopRequested || end?.status === 'stopped') return c('stopped', 'Stopped.');
+    if (end?.status === 'limit') {
+      const p = turn.step.provider;
+      return { state: 'interrupted', reason: `The lead stopped before this was finished: ${this.limitText(p)}`, provider: p, resetsAt: this.limitResets.get(p) ?? null };
+    }
+    return c('interrupted', `The lead's answer ended before this was finished${end?.status === 'completed' || !note ? '.' : `: ${note}`}`);
+  }
+
+  // A member's turn has started: said with the message's own change.
+  private workStarted(w: Turn): void {
+    const { task, step } = w.work!;
+    if (!this.plainWork(w)) this.armWork(w);
+    this.setTask(task, step === 'review' ? { state: 'reviewing' } : { state: 'running', started: true });
+  }
+
+  // A member's turn is over: what that means for its task, and for the tasks that wait. In the transaction that ends the message.
+  private workSettled(w: Turn, end: TurnEnd, status: Message['status'], note: string | null): void {
+    const run = w.run;
+    const team = run.team!;
+    const { task: t, step, batch } = w.work!;
+    const why = w.askFailure ?? note ?? status;
+    const sentence = `${why.slice(0, 1).toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? '' : '.'}`;
+    const ok = status === 'done' && !w.askFailure;
+    batch.why = ok ? null : why;
+    const cutOff = status === 'interrupted' || (status === 'stopped' && (!!team.closing || !!team.timeUp));
+    if (ok) {
+      if (step === 'review') {
+        const r = afterReview(t.review!, verdictOf(this.store.getMessage(w.messageId)?.text ?? ''));
+        Object.assign(t, { review: r.review, findingsId: w.messageId, stage: r.next === 'return' ? 'return' : t.stage });
+        if (r.next === 'return') this.queueStep(run, t);
+        else this.endTask(t, 'done', r.reason);
+      } else {
+        t.resultId = w.messageId;
+        if (t.review) { t.stage = 'review'; this.queueStep(run, t); } else this.endTask(t, 'done');
+      }
+    } else if (cutOff && team.closing) this.closeTask(team, t);
+    else if (cutOff) this.endTask(t, 'interrupted', status === 'interrupted' ? sentence : team.timeUp);
+    else if (step === 'review') this.notReviewed(t, this.label(w.step.member!), sentence);
+    else if (status === 'limit') this.endTask(t, 'limit', note, end?.status === 'limit' && end.resetsAt ? end.resetsAt * 1000 : null);
+    else this.endTask(t, status === 'signed_out' ? 'signed_out' : status === 'stopped' && !w.askFailure ? 'stopped' : 'failed', sentence);
+    if (!team.closing) this.advance(run);
+  }
+
+  // A task in words for the lead or another member.
+  private report(run: Run, t: StoredTask, key?: string): Report {
+    const name = (id: string) => { const m = run.team!.members.find((x) => x.id === id); return m ? this.label(m) : 'a former member'; };
+    const msgs = t.messageIds.map((id) => this.store.getMessage(id)).filter((m): m is StoredMessage => !!m);
+    const changed = new Map<string, string>();
+    for (const m of msgs) for (const f of m.changed ?? []) changed.set(f.replace(/ \(removed\)$/, ''), f);
+    const result = msgs.find((m) => m.id === t.resultId);
+    return {
+      task: t, key, who: name(t.state === 'done' ? result?.member ?? t.member : t.member), reviewer: t.review ? name(t.review.by) : null,
+      result: result?.text ?? null, changed: [...changed.values()].sort(), findings: msgs.find((m) => m.id === t.findingsId)?.text ?? null,
+    };
+  }
+
+  // Every call whose tasks have all ended gets its one answer.
+  private answerBatches(run: Run): void {
+    const team = run.team!;
+    const title = (id: string) => `"${team.tasks.get(id)?.title ?? 'a former task'}"`;
+    for (const b of team.batches) {
+      if (b.answered || b.ids.some((id) => isLive(team.tasks.get(id)!))) continue;
+      b.answered = true;
+      if (b.lead.state === 'ended') continue;
+      b.given = !team.closing;
+      const reports = b.ids.map((id) => this.report(run, team.tasks.get(id)!, b.plan ? b.keys.get(id) : undefined));
+      if (b.plan) { this.reply(b.lead, b.lead.attempt, b.askId, planResult(reports, title), false); continue; }
+      const r = reports[0];
+      if (r.task.state === 'done') this.reply(b.lead, b.lead.attempt, b.askId, assignResult(r), false);
+      else {
+        const more = r.result === null ? '' : `\n\nThe work itself was finished, the review was not. ${planResult(reports, title)}`;
+        this.reply(b.lead, b.lead.attempt, b.askId, `${r.who} could not finish the task: ${b.why ?? (r.task.reason ?? r.task.state).replace(/\.$/, '')}. Do it yourself or give it to another member.${more}`, true);
+      }
+    }
   }
 
   // One writing member at a time, with the lock the waiting lead lends; up to MAX_READERS readers beside it.
   private pumpTeam(run: Run): void {
     const team = run.team;
-    if (!team || !run.current || run.stopped || this.shuttingDown) return;
+    if (!team || !run.current || run.stopped || team.closing || this.shuttingDown) return;
+    // An AI at its limit gets no doomed turns. finish() comes back here for the rest.
+    const doomed = [...team.writeQueue, ...team.readQueue].find((w) => this.limitedNow(w.step.provider));
+    if (doomed) {
+      const at = this.limitResets.get(doomed.step.provider);
+      this.finish(doomed, { status: 'limit', message: 'this was not started', resetsAt: at ? at / 1000 : null });
+      return;
+    }
     if (!team.writer && team.writeQueue.length) {
       const w = team.writeQueue.shift()!;
       team.writer = w;
       w.filesBefore = this.folderFiles(this.rootDir(this.store.getConversation(run.convId)!));
       this.startTurn(w, false); // takes the folder's lock from the lead, who waits for it
     }
-    while (team.readers.size < MAX_READERS && team.readQueue.length) {
-      const r = team.readQueue.shift()!;
+    while (team.readers.size < MAX_READERS) {
+      const i = team.readQueue.findIndex((w) => !this.sessionBusy(team, w));
+      if (i < 0) break;
+      const [r] = team.readQueue.splice(i, 1);
       team.readers.add(r);
       this.startTurn(r, false);
     }
+  }
+
+  // A member has one session, so the pieces of a plan and reviews never run it twice at once.
+  private sessionBusy(team: TeamRun, w: Turn): boolean {
+    return [...team.readers, ...(team.writer ? [team.writer] : [])]
+      .some((x) => x.step.member!.id === w.step.member!.id && !(this.plainWork(x) && this.plainWork(w)));
   }
 
   // The files under a folder with their change times (at most 20,000; .git and node_modules left out).
@@ -1238,42 +1552,138 @@ export class Engine {
     return out;
   }
 
-  // A member's work is done: its result goes to the lead (as the tool's result, or later as a follow-up when the
-  // lead did not wait), the folder's lock goes back to the lead, and the next queued member may start.
-  private workEnded(w: Turn, status: Message['status']): void {
+  // A member's turn is over and its task settled: the folder's lock goes back to the lead, a call whose tasks have all
+  // ended is answered (as the tool's result, or later as a follow-up when the lead did not wait), and the next may start.
+  private workEnded(w: Turn): void {
     if (w.askTimer) clearTimeout(w.askTimer);
     const run = w.run;
     const team = run.team!;
     team.writeQueue = team.writeQueue.filter((t) => t !== w);
     team.readQueue = team.readQueue.filter((t) => t !== w);
     team.readers.delete(w);
-    let changed: string[] = [];
     if (team.writer === w) {
       team.writer = null;
       const lead = run.current;
       if (lead && lead.state === 'running' && lead.step.writable && !this.writers.has(lead.folder)) this.writers.set(lead.folder, lead);
-      if (w.filesBefore) {
-        const after = w.filesAfter ?? this.folderFiles(this.rootDir(this.store.getConversation(run.convId)!));
-        for (const [f, t] of after) if (w.filesBefore.get(f) !== t) changed.push(f);
-        for (const f of w.filesBefore.keys()) if (!after.has(f)) changed.push(`${f} (removed)`);
-        changed = changed.sort().slice(0, 200);
-        // The page shows them with the result: kept on the work message itself.
-        this.store.tx(() => { this.store.setChanged(w.messageId, changed); this.publishMessage(w.messageId, false); });
-      }
     }
-    const lead = w.parent;
-    if (lead && lead.state !== 'ended' && w.askId) {
-      const m = this.store.getMessage(w.messageId);
-      const who = w.step.member ? `${w.step.member.name} (${LABELS[w.step.provider]})` : LABELS[w.step.provider];
-      if (status === 'done' && !w.askFailure) {
-        const files = changed.length ? `\n\nFiles it changed: ${changed.join(', ')}` : '';
-        lead.handle?.answer?.(w.askId, `${m?.text ?? ''}${files}`, false);
-      } else {
-        const why = w.askFailure ?? m?.note ?? status;
-        lead.handle?.answer?.(w.askId, `${who} could not finish the task: ${why}. Do it yourself or give it to another member.`, true);
-      }
-    }
+    this.answerBatches(run);
     if (!this.shuttingDown) this.pumpTeam(run);
+  }
+
+  // What a writing member changed, from the folder's files before and after its turn.
+  private changedFiles(w: Turn): string[] {
+    const before = w.filesBefore!;
+    const after = w.filesAfter!;
+    const changed: string[] = [];
+    for (const [f, t] of after) if (before.get(f) !== t) changed.push(f);
+    for (const f of before.keys()) if (!after.has(f)) changed.push(`${f} (removed)`);
+    return changed.sort().slice(0, 200);
+  }
+
+  // ---- going on with unfinished work ----------------------------------------------------------
+  // The newest group that has open tasks, when nothing is running and the person has said nothing since.
+  private openWork(conv: Conversation): { group: string; lead: string | null; tasks: StoredTask[]; open: StoredTask[] } | null {
+    if (conv.mode !== 'team' || this.runs.has(conv.id)) return null;
+    const g = this.store.newestTeamGroup(conv.id);
+    if (!g) return null;
+    const tasks = this.store.listTasks(conv.id, g.group);
+    const open = tasks.filter(isOpen);
+    return open.length ? { ...g, tasks, open } : null;
+  }
+
+  private cannotResume(conv: Conversation, lead: string | null, open: StoredTask[]): string | null {
+    return resumeProblem({
+      projectGone: this.detached(conv), leadId: lead, members: conv.members, open,
+      signedOut: (m) => (!this.adapters.has(m.provider) ? `${LABELS[m.provider]} is not set up on this server.`
+        : this.statusCache.get(m.provider)?.signedIn === false ? `${m.name} leads the team, and ${LABELS[m.provider]} is signed out here. Sign it in first.` : null),
+      limited: (m) => (this.limitedNow(m.provider) ? `${m.name} leads the team. ${this.limitText(m.provider)}` : null),
+    });
+  }
+
+  // Tells the pages when it changed; returns what it is now.
+  private publishResume(convId: string): TeamResume | null {
+    const conv = this.store.getConversation(convId);
+    if (!conv) return null;
+    const w = this.openWork(conv);
+    const resume: TeamResume | null = w && { group: w.group, open: w.open.length, reason: this.cannotResume(conv, w.lead, w.open) };
+    const now = JSON.stringify(resume);
+    if ((this.resumeShown.get(convId) ?? 'null') !== now) {
+      this.resumeShown.set(convId, now);
+      this.emit(convId, null, 'resume', { resume });
+    }
+    return resume;
+  }
+
+  // A sign-in, a limit reached or over: the reason may be another one now.
+  private refreshResumes(): void {
+    if (this.shuttingDown || !this.store.db.isOpen) return;
+    for (const [id, shown] of [...this.resumeShown]) if (shown !== 'null') this.publishResume(id);
+  }
+
+  private limitReached(p: ProviderId, resetsAt: number | null): void {
+    const at = resetsAt ? resetsAt * 1000 : null;
+    this.limitedUntil.set(p, at ?? this.now() + 3600_000);
+    this.limitResets.set(p, at);
+    this.armLimitTimer();
+    this.refreshResumes();
+  }
+
+  // When the next limit is over, the reasons are looked at again.
+  private armLimitTimer(): void {
+    if (this.limitTimer) clearTimeout(this.limitTimer);
+    this.limitTimer = null;
+    const next = Math.min(...[...this.limitedUntil.values()].filter((t) => t > this.now()));
+    if (!Number.isFinite(next) || this.shuttingDown) return;
+    this.limitTimer = setTimeout(() => { this.refreshResumes(); this.armLimitTimer(); }, Math.min(next - this.now() + 50, 2 ** 31 - 1));
+    this.limitTimer.unref?.();
+  }
+
+  // The person lets the lead go on with what is not done: a new answer in the same group, with fresh limits. All of it
+  // happens in one tick, so of two clicks, or a click and a new message, the second finds the conversation busy.
+  resumeTeam(convId: string, body: any): Message {
+    const conv = this.getConversation(convId);
+    if (this.shuttingDown) throw new ApiError(503, 'shutting_down', 'The runner is shutting down.');
+    if (typeof body?.group !== 'string') throw new ApiError(400, 'bad_request', 'group must be the group of the unfinished work.');
+    if (this.runs.has(convId)) throw new ApiError(409, 'busy', 'An answer is still running in this conversation.');
+    const w = this.openWork(conv);
+    if (!w || w.group !== body.group) throw new ApiError(409, 'stale', 'There is nothing to resume here any more: it is finished, or something was said since.');
+    const wanted = body.members ?? {};
+    if (typeof wanted !== 'object' || Array.isArray(wanted)) throw new ApiError(400, 'bad_member', 'members must say which member does which task.');
+    const moved: StoredTask[] = [];
+    for (const [id, memberId] of Object.entries(wanted)) {
+      const t = w.open.find((x) => x.id === id);
+      const to = conv.members.find((m) => m.id === memberId);
+      const problem = handOverProblem(t, to, conv.members, (m) => this.memberWrites(m));
+      if (problem) throw new ApiError(400, 'bad_member', problem);
+      if (t!.member === to!.id) continue;
+      Object.assign(t!, { member: to!.id, writes: this.memberWrites(to!), state: 'interrupted', resetsAt: null, reason: `${this.userLabel} gave this to ${to!.name}.${t!.reason ? ` Before: ${t!.reason.slice(0, 500)}` : ''}` });
+      moved.push(t!);
+    }
+    const reason = this.cannotResume(conv, w.lead, w.open);
+    if (reason) throw new ApiError(409, 'cannot_resume', reason);
+    for (const m of conv.members) if (this.signins.busy(m.provider)) throw new ApiError(409, 'cannot_resume', `${LABELS[m.provider]} is signing in or out. Resume when that has finished.`);
+    const now = this.now();
+    const last = this.store.listMessages(convId).findLast((m) => m.group === w.group && m.part === 'answer');
+    const run: Run = {
+      convId, kind: 'team', steps: [], idx: 0, stopped: false, image: false, current: null, extras: new Set(), startedAt: now,
+      title: conv.title, participants: conv.participants.map((p) => ({ ...p })), group: w.group,
+      cutoffN: last?.n ?? 0, stagedPending: this.store.stagedSent(convId).length > 0, leftOut: [],
+      memory: conv.project ? memoryText(this.store.projectMemory(conv.project).entries, this.userLabel) : '',
+      team: this.teamRun(conv, now, w.tasks), resume: { why: last?.note ?? null },
+    };
+    this.runs.set(convId, run);
+    let lead!: Turn;
+    try {
+      this.store.tx(() => {
+        for (const t of moved) this.setTask(t, {});
+        this.store.updateConversation(convId, { updatedAt: now });
+        this.publishResume(convId);
+        lead = this.newTurn(run, this.memberStep(run.team!.members[0]), { role: 'main', part: 'answer' });
+        this.publishConversation(convId);
+      });
+    } catch (err) { this.runs.delete(convId); throw err; }
+    this.startTeam(run, lead);
+    return this.messageOut(this.store.getMessage(lead.messageId)!);
   }
 
   // GET /activity: from memory only.
@@ -1337,7 +1747,7 @@ export class Engine {
     const ended = new Promise<void>((r) => { markEnded = r; });
     return {
       run, convId: run.convId, role: o.role, beforeN: o.beforeN ?? null, revGiven: o.revGiven ?? msg.n, noBypass: !!o.noBypass,
-      colleagues: o.colleagues ?? [], asks: 0, parent: o.parent ?? null, askId: o.askId ?? null, askTimer: null, askFailure: null, filesBefore: null, filesAfter: null, review: null, gotLimits: false,
+      colleagues: o.colleagues ?? [], asks: 0, parent: o.parent ?? null, askId: o.askId ?? null, askTimer: null, work: null, askFailure: null, filesBefore: null, filesAfter: null, review: null, gotLimits: false,
       folder: this.rootKey(this.store.getConversation(run.convId)!), messageId: msg.id, n: msg.n,
       step, state: 'queued', attempt: 0, handle: null, serversSeen: '[]', folderNoted: false, mcp: [], notes: [], skillsDir: null, serverNames: [],
       stopRequested: false, buf: { text: '', thinking: '' }, timer: null, lastFlush: 0, ended, markEnded,
@@ -1374,6 +1784,7 @@ export class Engine {
     this.store.tx(() => {
       this.store.setMessageStatus(turn.messageId, 'running', null, null);
       this.publishMessage(turn.messageId, false);
+      if (turn.work) this.workStarted(turn);
     });
     if (turn.step.writable || (turn.role === 'separate' && turn.run.stagedPending)) {
       this.placeStaged(turn);
@@ -1449,6 +1860,8 @@ export class Engine {
         'You hand work to the others with the tool assign(member, task, wait). member is a member\'s name or a role; task is the one thing to do, in plain words with the facts it needs.',
         'Members in a writing role change the folder: give them work with wait true; you wait while one works, and only one writes at a time, so give writing work one after another.',
         'Members in a reading role only read; several can work at once, also beside a writer, and with wait false you go on while they work: their results reach you when they are done.',
+        'For work in several parts, assign_plan(tasks) takes the whole plan at once: each task has a key, and "after" names the keys it waits for. What can run at the same time does, and you get every result together.',
+        'With "reviewer" in either tool, a member in a reading role checks the finished task and can send it back to its author twice.',
         `At most ${this.teamMaxAssigns} assignments per message. Pass on ${this.userLabel}'s own words and the facts; let each member decide how to do its part.`,
       );
     }
@@ -1494,18 +1907,18 @@ export class Engine {
   }
 
   // Only what this AI (in team mode: this member) has not seen, never its own words.
-  buildPrompt(convId: string, provider: ProviderId, lastRev: number, ownN: number, self: Member | null = null): { prompt: string; files: FileRef[] } {
+  buildPrompt(convId: string, provider: ProviderId, lastRev: number, ownN: number, self: Member | null = null, skip: (m: StoredMessage) => boolean = () => false): { prompt: string; files: FileRef[] } {
     const own = (m: StoredMessage) => (self ? m.member === self.id : m.author === provider);
-    const msgs = this.store.listMessages(convId).filter((m) => m.n > lastRev && m.n < ownN && !own(m) && this.hasContent(m));
+    const msgs = this.store.listMessages(convId).filter((m) => m.n > lastRev && m.n < ownN && !own(m) && !skip(m) && this.hasContent(m));
     const files = msgs.filter((m) => m.author === 'user').flatMap((m) => m.files);
     const prompt = msgs.length ? msgs.map((m) => this.formatMessage(m, provider, self)).join('\n\n') : '(Nothing new since your last reply. Continue.)';
     return { prompt, files };
   }
 
   // A fresh native session: the title, then the newest messages that fit in the budget.
-  buildContext(convId: string, provider: ProviderId, ownN: number, self: Member | null = null): { prompt: string; files: FileRef[] } {
+  buildContext(convId: string, provider: ProviderId, ownN: number, self: Member | null = null, skip: (m: StoredMessage) => boolean = () => false): { prompt: string; files: FileRef[] } {
     const conv = this.store.getConversation(convId)!;
-    const msgs = this.store.listMessages(convId).filter((m) => m.n < ownN && this.hasContent(m));
+    const msgs = this.store.listMessages(convId).filter((m) => m.n < ownN && !skip(m) && this.hasContent(m));
     const parts: string[] = [];
     const files: FileRef[] = [];
     let used = 0;
@@ -1538,9 +1951,12 @@ export class Engine {
     const session = this.store.getSession(turn.convId, this.sk(turn));
     const nativeSessionId = rebuild ? null : session.sessionId;
     const before = turn.beforeN ?? turn.n;
+    // A lead that goes on gets its members' results with the tasks, not a second time as messages.
+    const resumed = turn.role === 'main' ? turn.run.resume : null;
+    const skip = (m: StoredMessage) => !!resumed && m.group === turn.run.group && m.part === 'work';
     const built = nativeSessionId
-      ? this.buildPrompt(turn.convId, provider, session.lastRev, before, self)
-      : this.buildContext(turn.convId, provider, before, self);
+      ? this.buildPrompt(turn.convId, provider, session.lastRev, before, self, skip)
+      : this.buildContext(turn.convId, provider, before, self, skip);
     let prompt = built.prompt;
     // The framing of each part: facts only, so that the owner's words stay the instruction.
     if (turn.role === 'separate') {
@@ -1552,12 +1968,16 @@ export class Engine {
       const q = (this.store.getMessage(turn.messageId)?.question ?? '').split(/\r?\n/).map((l) => `> ${l}`).join('\n');
       // What came before was said to the lead, not to this AI; the one thing to answer is the lead's question.
       prompt = `(Background from the conversation, said to ${asker}, not to you:)\n\n${prompt}\n\n(${asker} asks you; this is what to answer:)\n${q}`;
-    } else if (turn.role === 'work' && turn.parent) {
+    } else if (turn.work && turn.parent) {
       // The same framing as a colleague's question: what came before is background said to others; the task is
       // the one thing to do.
-      const lead = turn.parent.step.member?.name ?? LABELS[turn.parent.step.provider];
-      const task = (this.store.getMessage(turn.messageId)?.task ?? '').split(/\r?\n/).map((l) => `> ${l}`).join('\n');
-      prompt = `(Background from the conversation, said to others, not to you:)\n\n${prompt}\n\n(${lead} assigns you this task; this is what to do:)\n${task}`;
+      prompt = this.memberPrompt(turn, turn.work, prompt);
+    } else if (resumed) {
+      const tasks = turn.run.team!.tasks;
+      prompt += `\n\n${resumeText({
+        user: this.userLabel, why: resumed.why, reports: [...tasks.values()].map((t) => this.report(turn.run, t)), fresh: !nativeSessionId,
+        titles: (id) => `"${tasks.get(id)?.title ?? 'a former task'}"`,
+      })}`;
     }
     const srv = this.serverAccess(conv, turn.step.writable);
     turn.serversSeen = srv.signature;
@@ -1590,6 +2010,18 @@ export class Engine {
       skillsDir: turn.skillsDir,
       team: self ? this.teamFor(conv, turn) : null,
     };
+  }
+
+  private memberPrompt(turn: Turn, { task, step, batch }: Work, background: string): string {
+    const lead = turn.parent!.step.member?.name ?? LABELS[turn.parent!.step.provider];
+    const report = this.report(turn.run, task);
+    if (step === 'review') return reviewPrompt({ background, lead, author: report.who, report });
+    const cut = batch.cut.get(task.id);
+    const needed = step === 'work' ? task.after.map((id) => turn.run.team!.tasks.get(id)).filter((t): t is StoredTask => t?.state === 'done') : [];
+    return workPrompt({
+      background, lead, task, needed: needed.map((t) => this.report(turn.run, t)), cut: cut?.why ?? null, other: cut?.other ?? false,
+      back: step === 'return' ? { reviewer: report.reviewer ?? 'the reviewer', findings: report.findings ?? '' } : null,
+    });
   }
 
   private teamFor(conv: Conversation, turn: Turn): NonNullable<TurnRequest['team']> {
@@ -1677,6 +2109,9 @@ export class Engine {
           break;
         case 'assign':
           this.onAssign(turn, attempt, e as any);
+          break;
+        case 'assign_plan':
+          this.onAssignPlan(turn, attempt, e as any);
           break;
         case 'limits': {
           if (this.setLimits(turn.step.provider, e.limits)) turn.gotLimits = true;
@@ -1824,10 +2259,17 @@ export class Engine {
     this.expireApprovals(turn);
     // A turn that brought no numbers: read them now, in the background (same rules as a stale read).
     if (!turn.gotLimits && !this.shuttingDown) setImmediate(() => { void this.askLimits(turn.step.provider, false); });
-    if (end?.status === 'limit') this.limitedUntil.set(turn.step.provider, end.resetsAt ? end.resetsAt * 1000 : this.now() + 3600_000);
+    if (end?.status === 'limit' && wasRunning) this.limitReached(turn.step.provider, end.resetsAt);
+    const team = turn.run.team;
+    const closing = team && turn === turn.run.current ? this.leadClosing(turn, end, note) : null;
+    // The process has ended: what a writing member changed is known now, and goes out with its last state.
+    const wrote = turn.role === 'work' && !!turn.filesBefore && this.writers.get(turn.folder) === turn;
+    if (wrote) turn.filesAfter = this.folderFiles(this.files.absRoot(turn.folder));
     // A lead got its colleagues' answers through its asks: it has seen them.
     if ((turn.run.kind === 'lead' || turn.run.kind === 'team') && turn.role === 'main') {
       turn.revGiven = this.store.listMessages(turn.convId).filter((m) => m.group === turn.run.group).reduce((n, m) => Math.max(n, m.n), turn.n);
+      // Stopped while a plan was still going: what was finished in it never reached the lead.
+      if (end?.status !== 'completed') turn.revGiven = Math.min(turn.revGiven, this.unseenFrom(turn.run) - 1);
     }
     this.store.tx(() => {
       if (end?.status === 'completed' || end?.status === 'stopped') {
@@ -1837,19 +2279,22 @@ export class Engine {
       }
       this.store.materialize(turn.messageId, rest);
       this.store.setMessageStatus(turn.messageId, status, note, this.now());
+      if (wrote) this.store.setChanged(turn.messageId, this.changedFiles(turn));
       this.publishMessage(turn.messageId, true);
+      if (turn.work) this.workSettled(turn, end, status, note);
+      if (closing) {
+        if (end?.status === 'completed' && !this.shuttingDown) this.resultsTold(turn.run);
+        this.closeTeam(turn.run, closing);
+      }
     });
     if (wasRunning && (turn as any).slot !== false) this.active--;
     if (this.writers.get(turn.folder) === turn) {
       // The review is stored before the folder is free. A lead that ends while a member still writes has lent its
       // lock: then the member's end completes the lead's review.
       const outer = turn.role === 'work' && turn.parent ? turn.parent : turn;
-      if (outer !== turn && turn.filesBefore) {
-        turn.filesAfter = this.folderFiles(this.files.absRoot(turn.folder));
-        if (outer.review) {
-          this.changes.noteWork(outer.review, turn.step.member?.name ?? null, turn.filesBefore, turn.filesAfter,
-            turn.filesBefore.size < MAX_LISTED && turn.filesAfter.size < MAX_LISTED);
-        }
+      if (outer.review && turn.filesBefore && turn.filesAfter) {
+        this.changes.noteWork(outer.review, turn.step.member?.name ?? null, turn.filesBefore, turn.filesAfter,
+          turn.filesBefore.size < MAX_LISTED && turn.filesAfter.size < MAX_LISTED);
       }
       if (outer.state === 'ended') this.completeReview(outer);
       this.writers.delete(turn.folder);
@@ -1859,7 +2304,7 @@ export class Engine {
     if (run.extras.has(turn)) {
       run.extras.delete(turn);
       if (turn.role === 'advice') this.adviceEnded(turn, status);
-      if (turn.role === 'work') this.workEnded(turn, status);
+      if (turn.role === 'work') this.workEnded(turn);
       if (turn.role === 'separate' && status !== 'done') {
         run.leftOut.push(`${LABELS[turn.step.provider]}'s own answer is not in the merge: ${note ?? status}`);
       }
@@ -1884,6 +2329,19 @@ export class Engine {
     if (this.runs.get(run.convId) === run && run.current === null && run.extras.size === 0) this.nextStep(run);
   }
 
+  // The lead's answer is complete: it has the results it was given.
+  private resultsTold(run: Run): void {
+    const team = run.team!;
+    const given = new Set(team.batches.filter((b) => b.given).flatMap((b) => b.ids));
+    for (const t of team.tasks.values()) if (t.state === 'done' && !t.told && (run.resume || given.has(t.id))) { t.told = true; this.store.putTask(t); }
+  }
+
+  // The first message with a finished result that never reached the lead; Infinity when there is none.
+  private unseenFrom(run: Run): number {
+    const ids = run.team?.batches.filter((b) => !b.given).flatMap((b) => b.ids) ?? [];
+    return Math.min(...ids.map((id) => run.team!.tasks.get(id)!.resultId).map((id) => (id ? this.store.getMessage(id)?.n ?? Infinity : Infinity)));
+  }
+
   private stopTurn(turn: Turn): void {
     turn.stopRequested = true;
     if (turn.state === 'queued') {
@@ -1903,6 +2361,7 @@ export class Engine {
     if (!this.store.getConversation(run.convId)) return;
     this.store.updateConversation(run.convId, { updatedAt: this.now() });
     this.publishConversation(run.convId);
+    this.publishResume(run.convId);
   }
 
   stop(convId: string): void {
@@ -1910,6 +2369,7 @@ export class Engine {
     const run = this.runs.get(convId);
     if (!run) return;
     run.stopped = true;
+    this.closeTeam(run, { state: 'stopped', reason: 'Stopped.', provider: null, resetsAt: null });
     // Everything of it: compare's answers, a lead and its colleagues.
     for (const t of [...run.extras, ...(run.current ? [run.current] : [])]) this.stopTurn(t);
   }
@@ -1951,6 +2411,10 @@ export class Engine {
     this.servers.close();
     for (const r of this.limitsRetry.values()) if (r.timer) clearTimeout(r.timer);
     this.limitsRetry.clear();
+    if (this.limitTimer) clearTimeout(this.limitTimer);
+    for (const run of this.runs.values()) {
+      this.closeTeam(run, { state: 'interrupted', reason: 'The runner was shut down before this was finished. It was not run again.', provider: null, resetsAt: null });
+    }
     const queued = this.waiting;
     this.waiting = [];
     for (const t of queued) this.finish(t, { status: 'stopped' });

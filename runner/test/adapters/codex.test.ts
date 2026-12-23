@@ -376,3 +376,13 @@ test('async notices and questions appear once even without streamed text', async
   assert.equal((await timeout(r.handle.done)).status, 'completed');
   assert.equal(r.text(), 'Checking\n\nRun this command.\n\nWhich server?\n- One\n- Two\n\nWhat time?\n\nProgress\n\nDone');
 });
+
+test('the runner\'s own team tools need no approval; the same names from another server do', async () => {
+  for (const tool_name of ['assign', 'assign_plan']) {
+    const _meta = { codex_approval_kind: 'mcp_tool_call', tool_name, tool_params: {} };
+    const own = await mcpTurn({ serverName: 'aiws_colleague', _meta }, { allow: false });
+    assert.deepEqual([own.r.approvals().length, own.answer.action], [0, 'accept'], tool_name);
+    const other = await mcpTurn({ _meta }, { allow: false });
+    assert.deepEqual([other.r.approvals().length, other.answer.action], [1, 'decline'], tool_name);
+  }
+});
