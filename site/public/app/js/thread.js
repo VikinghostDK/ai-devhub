@@ -5,7 +5,7 @@
 // few times a second, and the reader's scroll position is kept unless they were at the bottom.
 
 const query = new URL(import.meta.url).search;
-const [{ h: element, fill }, { default: tasksView }] = await Promise.all([import('./dom.js' + query), import('./tasksview.js' + query)]);
+const [{ h: element, fill }, { default: tasksView }, { localTimes }] = await Promise.all([import('./dom.js' + query), import('./tasksview.js' + query), import('../../js/teamwork.js' + query)]);
 
 export const SPEAKER = { claude: 0, chatgpt: 1, gemini: 2, user: 3 };
 export const NAMES = ['Claude', 'ChatGPT', 'Gemini', 'You'];
@@ -195,7 +195,7 @@ export default function thread(ctx) {
     const symbol = { queued: 'clock', stopped: 'stop', signed_out: 'lock', failed: 'alert', interrupted: 'alert', limit: 'alert' }[m.status];
     if ((status && m.part !== 'work') || m.note) copy.append(h('div', { class: 'messageNote', role: 'status', 'data-state': m.status },
       icon(symbol || 'info', 16), h('span', {}, status && h('strong', { text: status }),
-        m.note && m.note !== status ? h('span', { text: m.note }) : null)));
+        m.note && m.note !== status ? h('span', { text: localTimes(m.note) }) : null)));
     if (m.part === 'work') {
       const from = (teamView && members.get(m.assignedBy)?.name) || ctx.team.memberName(m.assignedBy, conv) || 'Lead';
       const job = ctx.team.roleOf(m.role);

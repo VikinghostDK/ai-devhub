@@ -1463,7 +1463,7 @@ export class Engine {
     } else if (cutOff && team.closing) this.closeTask(team, t);
     else if (cutOff) this.endTask(t, 'interrupted', status === 'interrupted' ? sentence : team.timeUp);
     else if (step === 'review') this.notReviewed(t, this.label(w.step.member!), sentence);
-    else if (status === 'limit') this.endTask(t, 'limit', note, end?.status === 'limit' && end.resetsAt ? end.resetsAt * 1000 : null);
+    else if (status === 'limit') this.endTask(t, 'limit', this.limitText(w.step.provider), end?.status === 'limit' && end.resetsAt ? end.resetsAt * 1000 : null);
     else this.endTask(t, status === 'signed_out' ? 'signed_out' : status === 'stopped' && !w.askFailure ? 'stopped' : 'failed', sentence);
     if (!team.closing) this.advance(run);
   }

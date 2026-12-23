@@ -24,6 +24,14 @@ export function resetTime(at, now = Date.now()) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + time;
 }
 
+/** A runner's sentence for people: its exact UTC times become the reader's own. */
+export function localTimes(text, now = Date.now()) {
+  return String(text ?? '').replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, (iso) => {
+    const d = new Date(iso);
+    return resetTime(d.getTime(), now) || d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + d.toTimeString().slice(0, 5);
+  });
+}
+
 const limitText = (at, now) => { const time = resetTime(at, now); return 'Limit reached' + (time ? ', resets ' + time : ''); };
 
 /** Done, and nobody who was asked to review it withheld the approval. */
@@ -65,7 +73,7 @@ export function returned(task) {
 /** Why a task needs a look; '' for one that does not. */
 export function reasonText(task) {
   if (!needsAttention(task)) return '';
-  if (task.reason) return String(task.reason);
+  if (task.reason) return localTimes(task.reason);
   if (task.state === 'blocked') return 'A task it needs did not finish, so it never started.';
   if (task.state !== 'done') return '';
   return task.review.verdict === 'changes' ? 'The reviewer still asks for changes.' : 'The reviewer gave no clear approval.';
@@ -142,15 +150,15 @@ export function blockedReason(resume, open, context, choices = {}) {
   const { members = [] } = context;
   if (!resume.reason) return '';
   const left = orphans(open, members);
-  if (!left.length || orphans(open, members, choices).length) return resume.reason;
-  return !members.length || memberTrouble(members[0], context) ? resume.reason : '';
+  if (!left.length || orphans(open, members, choices).length) return localTimes(resume.reason);
+  return !members.length || memberTrouble(members[0], context) ? localTimes(resume.reason) : '';
 }
 
 /** A refusal in plain words: the runner's own sentence when it has one. */
 export function refusalText(e) {
   if (!e || e.status === 0) return 'The connection failed, so it is not certain that the team resumed. Look at the conversation before you try again.';
   const own = e.message && e.message !== e.code ? e.message : '';
-  return own || {
+  return localTimes(own) || {
     busy: 'The team is already working.',
     stale: 'The conversation has moved on since this was offered.',
     cannot_resume: 'The team cannot resume now.',

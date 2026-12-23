@@ -215,6 +215,19 @@ conversation's approval and Bypass settings. The lead waits for writing assignme
 16 assignments with up to 30 minutes per assignment and a two-hour team budget. **Stop** cancels the team's work.
 Each member uses the subscription for its AI, so one message can use several turns of your allowance.
 
+**Plans and reviews.** The lead can hand out one task or a whole plan, where a task can wait for others to finish.
+It can also name a reviewer for a task. The reviewer either approves the work or sends it back to its author, at
+most twice. If it still isn't approved, the task shows **Done, not approved**.
+
+**Resume team.** Unfinished tasks are kept when you stop an answer, the server restarts or an AI reaches its plan
+limit. A bar below the last answer shows how many are left. Choose **Resume team** to go on, or **Change who does it**
+to hand tasks to other members first. Finished work isn't repeated, nothing resumes on its own, and a task never
+moves to another AI unless you or the lead gives it to someone else. The offer ends when you send a new message.
+
+**Notifications.** Under **Account** you can choose to be told when an answer is finished or a decision is needed.
+The setting applies to this device and works while AI DevHub is open in a tab or window. Notifications show the tab
+and conversation name only. They need HTTPS and are not available in Chrome on Android.
+
 ## Project memory
 
 Save a decision once and carry it into the next conversation, even when you switch AIs.
@@ -430,8 +443,8 @@ The [desktop sign-in page](docs/screenshots/sign-in.png) and all the screenshots
 
 ## Updating
 
-**Upgrading from 1.3.0 or earlier?** Finish active work and take a full backup before updating.
-Project memory and change reviews upgrade each tab's database to schema 13 when its runner starts. Check that all
+**Upgrading from 1.5.0 or earlier?** Finish active work and take a full backup before updating.
+Version 1.6.0 upgrades each tab's database to schema 14 when its runner starts. Check that all
 runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
 databases and files along with the old code. Preserve newer work separately before restoring.
 

@@ -34,6 +34,9 @@ test('returns and reasons: only a task that needs a look gives a reason', () => 
   assert.equal(team.returned(task('a')), '');
   assert.equal(team.reasonText(task('a', 'running', { reason: 'old news' })), '');
   assert.equal(team.reasonText(task('a', 'failed', { reason: 'It broke.' })), 'It broke.');
+  const at = new Date(2027, 0, 15, 9, 5);
+  assert.equal(team.localTimes(`Resets at ${at.toISOString()}. Then go on.`, new Date(2027, 0, 14).getTime()), 'Resets at 15 Jan, 09:05. Then go on.');
+  assert.equal(team.localTimes(`Reset at ${at.toISOString()}.`, new Date(2027, 1, 1).getTime()), 'Reset at 15 Jan, 09:05.');
   assert.match(team.reasonText(task('a', 'blocked')), /never started/);
   assert.match(team.reasonText(task('a', 'done', { review: review(2, 'changes') })), /still asks for changes/);
   assert.match(team.reasonText(task('a', 'done', { review: review(0, null) })), /no clear approval/);

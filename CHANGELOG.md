@@ -3,6 +3,16 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.6.0
+
+- The lead of a team can hand out a whole plan. Tasks can wait for each other, and independent ones start on their own.
+- A reviewer can send work back to its author up to twice. Work that is still not approved is marked as such.
+- Added **Resume team**. Unfinished tasks are kept when an answer is stopped, the server restarts or a plan limit is
+  reached. You choose when the team goes on and can hand a task to another member first. Nothing switches AI by itself.
+- Team tasks show their state and, when something went wrong, the reason.
+- Added optional notifications on this device for finished answers and needed decisions. They are off by default.
+- This version upgrades the runner database to schema 14. See [Updating](README.md#updating) before upgrading.
+
 ## 1.5.0
 
 - Clone a GitHub repository into a project. Public repositories need no sign-in.
