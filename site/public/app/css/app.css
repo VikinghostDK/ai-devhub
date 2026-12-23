@@ -1752,6 +1752,8 @@ nav .signal svg{width:15px;height:15px}
  .wsFileNav>.plain span{display:inline}
 }
 @media(max-width:1230px){#workspaceOpen span{display:none}#workspaceOpen{width:36px;padding:0}}
+/* The name of the folder needs the room more than the dots and the count (the button still says it). */
+@media(max-width:470px){#gitOpen .gitCount,.contextDot{display:none}#gitOpen{min-width:32px}}
 @media(max-width:410px){
  #chat header:has(.pulse:not([hidden])){grid-template-columns:36px minmax(0,1fr) 32px auto auto 36px}
  #chat header:has(.pulse:not([hidden])) #workspaceOpen{grid-area:1/6/3/7}
