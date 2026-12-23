@@ -1189,6 +1189,8 @@ export class Engine {
   private onSaid(turn: Turn, id: string): void {
     const w = this.store.getWaiting(turn.convId, id);
     if (w?.state !== 'handed') return;
+    // "Send now" is stopping this answer and it read the message at the last moment: it still gets an answer of its own.
+    if (turn.run.next === id) { this.onUnsaid(turn, id); return; }
     const now = this.now();
     this.store.tx(() => {
       this.flush(turn);

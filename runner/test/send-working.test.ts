@@ -242,6 +242,25 @@ test('Send now on one that waits or that an AI has already, twice and from two p
   });
 });
 
+test('Send now on one the AI reads at the very moment it is stopped: it still gets an answer of its own', async () => {
+  const fakes = createFakeAdapters();
+  const claude = fakes[0];
+  const run = claude.run.bind(claude);
+  let given = '';
+  claude.run = (req, emit) => { const h = run(req, emit); return { ...h, say: (id, text, files) => { given = id; h.say!(id, text, files); },
+    stop: () => { if (given) emit({ type: 'said', id: given }); h.stop(); } }; };
+  await withRunner(async (t) => {
+    const c = await t.conversation(one());
+    await t.post(c.id, 'a {{hang}}');
+    await running(t, c.id);
+    const w = (await write(t, c.id, 'b')).body.waiting;
+    assert.equal(w.state, 'handed');
+    await t.api('POST', `/conversations/${c.id}/waiting/${w.id}/send`);
+    const s = await waitFor(async () => { const x = await snap(t, c.id); return !x.conversation.busy && !x.waiting.length ? x : null; });
+    assert.deepEqual(s.messages.map((m: any) => [m.author, m.status, m.into]), [['user', 'done', null], ['claude', 'stopped', null], ['user', 'done', null], ['claude', 'done', null]]);
+  }, { adapters: fakes });
+});
+
 test('Stop after Send now wins: nothing is sent', async () => {
   const fakes = createFakeAdapters();
   // This AI takes a moment to stop.
