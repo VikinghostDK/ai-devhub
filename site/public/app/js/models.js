@@ -242,8 +242,7 @@ export default function models(ctx) {
 
   // ---- Models & updates ----------------------------------------------------------------------------
   const PROGRAM = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
-  function showUpdates() {
-    if (!showUpdates.asked) { showUpdates.asked = true; client.loadPrograms().then(() => { if (ctx.ui.promptBox.open && ctx.ui.promptBox.className === 'updates') showUpdates(); }); }
+  function updateRows() {
     const recommended = PROVIDERS.map((id, i) => {
       const auto = list(id).find((m) => m.id === 'auto');
       const p = provider(id);
@@ -260,12 +259,51 @@ export default function models(ctx) {
         text: STATE[g.result] || 'Not checked yet' }),
       g.message && g.result && !['current', 'switched'].includes(g.result) ?
         h('p', { class: 'updateReason' }, g.candidate ? ['Version ', g.candidate, ' · '] : null, g.message) : null));
+    return [h('h3', { text: 'Recommended now' }), recommended,
+      rows.length ? [h('h3', { text: 'Nightly program updates' }), rows] : null];
+  }
+
+  // Reopening the dialog joins the current check. Each new check asks the runner,
+  // while /api/programs reports the separate nightly software update.
+  const checks = new Map();
+  function showUpdates() {
+    const tab = client.state.category;
+    const status = h('p', { role: 'status', 'aria-live': 'polite' });
+    const check = button('refresh', 'Check again', 'restore', 'secondary');
+    const results = h('div', {}, updateRows());
+    const here = () => ctx.ui.promptBox.open && status.isConnected && tab === client.state.category;
+    async function refresh() {
+      if (check.disabled || !here()) return;
+      check.disabled = true;
+      status.className = 'muted';
+      status.textContent = 'Checking for new models…';
+      try {
+        if (!tab) throw new Error('Choose a workspace first.');
+        if (!checks.has(tab)) {
+          const job = Promise.all([client.refreshState(), client.loadPrograms()])
+            .finally(() => checks.delete(tab));
+          checks.set(tab, job);
+        }
+        const [models, programs] = await checks.get(tab);
+        if (tab !== client.state.category) return;
+        if (pick.open && !saving) paint();
+        if (!here()) return;
+        fill(results, updateRows());
+        if (!models?.ok) throw new Error(models?.message || 'The model check did not finish.');
+        status.textContent = 'Models checked at ' + new Date().toLocaleTimeString() + '.';
+        if (!programs) status.textContent += ' Nightly update status unavailable.';
+      } catch (e) {
+        if (!here()) return;
+        status.className = 'bad';
+        status.textContent = 'Could not refresh models. ' + e.message;
+      } finally { check.disabled = false; }
+    }
     ctx.ui.dialog('Models & updates', [
-      h('p', { text: 'New models appear automatically in the live lists from Anthropic, OpenAI and Google. The New label lasts two weeks.' }),
-      h('h3', { text: 'Recommended now' }), recommended,
-      rows.length ? [h('h3', { text: 'Nightly program updates' }), rows] : null,
-    ], () => {});
+      status, check, results,
+      h('p', { class: 'muted', text: 'New models are marked for two weeks. Programs update overnight.' }),
+    ], id => { if (id === 'refresh') refresh(); });
     ctx.ui.promptBox.className = 'updates';
+    refresh();
   }
   $('#versions').prepend(icon('restore', 16));
   $('#versions').onclick = showUpdates;

@@ -253,15 +253,23 @@ export function createClient(env = {}) {
     await Promise.all([loadState(false), loadConversations(), loadProjects(), loadServers(), loadRoles(), loadTeams()]);
   }
 
+  // A background GET issued before a manual check must not overwrite its results.
+  let stateRevision = 0;
   async function loadState(refresh) {
-    const g = generation;
+    const g = generation, revision = ++stateRevision;
     setBusy('state', true);
     try {
-      const s = refresh ? await api('POST', cat('/state/refresh'), {}) : await api('GET', cat('/state'));
-      if (g !== generation) return;
-      state.providers = s.providers || []; state.mcp = s.mcp || [];
+      const s = refresh ? await api('POST', cat('/state/refresh'), {}, { timeoutMs: 120_000 }) : await api('GET', cat('/state'));
+      if (g !== generation || revision !== stateRevision) return;
+      if (!Array.isArray(s?.providers)) throw new Error('The server returned no model list.');
+      state.providers = s.providers; state.mcp = s.mcp || [];
       stateAt = now();
-    } catch (e) { if (e.code !== 'signed_out') fail(e); } finally { setBusy('state', false); }
+      return { ok: true };
+    } catch (e) {
+      if (g !== generation || revision !== stateRevision) return;
+      if (e.code !== 'signed_out' && !refresh) fail(e);
+      return { ok: false, message: e.message };
+    } finally { if (revision === stateRevision) setBusy('state', false); }
   }
 
   // The plan numbers follow without a reload: the plain GET /state (never /state/refresh, which asks
@@ -270,12 +278,12 @@ export function createClient(env = {}) {
   // never two at a time. Uses the same timers as the activity poll (none in tests that bring their own).
   let stateAt = 0, stateAsking = false, stateTimer = null, afterTurnTimer = null;
   async function refreshStateQuietly() {
-    if (stateAsking || !state.category || state.signedOut) return;
+    if (stateAsking || state.busy.state || !state.category || state.signedOut) return;
     stateAsking = true;
-    const c = state.category;
+    const c = state.category, revision = stateRevision;
     try {
       const s = await api('GET', cat('/state'));
-      if (c !== state.category) return;
+      if (c !== state.category || revision !== stateRevision) return;
       stateAt = now();
       const next = { providers: s.providers || [], mcp: s.mcp || [] };
       if (JSON.stringify(next) !== JSON.stringify({ providers: state.providers, mcp: state.mcp })) { Object.assign(state, next); changed(); }
@@ -303,7 +311,11 @@ export function createClient(env = {}) {
 
   // ---- Vendor programs (the same on the whole server) -------------------------------------------
   async function loadPrograms() {
-    try { state.programs = (await api('GET', '/api/programs')).programs || []; changed(); } catch (e) { if (e.code !== 'signed_out') fail(e); }
+    try {
+      state.programs = (await api('GET', '/api/programs', undefined, { timeoutMs: 20_000 })).programs || [];
+      changed();
+      return true;
+    } catch (e) { if (e.code !== 'signed_out') fail(e); return false; }
   }
 
   // ---- Tabs ------------------------------------------------------------------------------------

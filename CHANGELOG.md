@@ -3,6 +3,11 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Opening **Models & updates** checks the live model lists. Choose **Check again** to retry without
+  waiting for the scheduled refresh.
+
 ## 1.2.0
 
 - Preview pasted or selected images before sending. Remove individual images or open a larger preview.

@@ -179,6 +179,9 @@ Start a conversation with **New conversation**. Choose the mode and the AIs:
   conversation.
 - **Team** lets the lead delegate work in the conversation's folder. See [Team mode](#team-mode).
 
+Open **Models & updates** in the participant picker to check the available models. **Check again**
+refreshes the lists and keeps your model selections. The vendor programs update separately overnight.
+
 You can stop an answer at any time. Conversations can be archived, renamed and searched.
 
 **Approvals.** When an AI wants to run a command or change a file, the request waits for your answer. The request

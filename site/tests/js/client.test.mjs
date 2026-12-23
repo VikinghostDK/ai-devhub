@@ -972,3 +972,31 @@ test('team mode: roles and teams load per tab; changes update state; refusals gi
   assert.equal(c.state.current.conversation.mode, 'team', 'updateConversation(id, patch) updates the open one');
   assert.deepEqual(seen.at(-1)[1], '/api/personal/conversations/c1');
 });
+
+test('a manual model check wins over an older background response', async () => {
+  const { c, srv, routes } = await opened();
+  const stale = Promise.withResolvers();
+  routes['GET /api/personal/state'] = () => stale.promise;
+  const background = c.refreshStateQuietly();
+  const providers = [{ id: 'claude', models: [{ id: 'auto', resolves: 'New model' }] }];
+  routes['POST /api/personal/state/refresh'] = [200, { providers }];
+  assert.deepEqual(await c.refreshState(), { ok: true });
+  assert.equal(srv.calls.at(-1).headers['X-CSRF-Token'], 'tok');
+  stale.resolve([200, { providers: [] }]);
+  await background;
+  assert.deepEqual(c.state.providers, providers);
+  assert.equal(c.state.busy.state, false);
+});
+
+test('a failed model check keeps the last list and lets the user retry', async () => {
+  const { c, routes } = await opened();
+  const previous = c.state.providers;
+  const path = 'POST /api/personal/state/refresh';
+  routes[path] = [503, { error: { code: 'offline', message: 'Unavailable' } }];
+  assert.deepEqual(await c.refreshState(), { ok: false, message: 'Unavailable' });
+  assert.equal(c.state.providers, previous);
+  assert.equal(c.state.busy.state, false);
+  routes[path] = [200, { providers: [] }];
+  assert.deepEqual(await c.refreshState(), { ok: true });
+  assert.deepEqual(c.state.providers, []);
+});
