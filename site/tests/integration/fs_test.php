@@ -356,3 +356,54 @@ test('project memory passes through with session, CSRF and tab checks; a stale w
     $b->write('POST', '/api/work/projects', ['name' => 'Shared notes'], $csrf);
     eq([], json_decode($b->get('/api/work/projects/Shared%20notes/memory')['body'], true)['entries'], 'not shared between tabs');
 });
+
+test('git and GitHub pass through with session, CSRF and tab checks; the token is never in a log of the site', function () {
+    if (!mock_only('a scripted repository')) return;
+    $b = fs_user();
+    $csrf = $b->csrf();
+    $b->write('POST', '/api/personal/projects', ['name' => 'My repo'], $csrf);
+    $git = '/api/personal/projects/My%20repo/git';
+    $json = fn(array $r) => json_decode($r['body'], true);
+
+    // Refused by the site: the runner hears nothing.
+    $n = count(h_runner_log('personal'));
+    foreach ([$git, "$git/diff?path=a", '/api/personal/github'] as $u) eq(401, (new Browser())->get($u)['status'], $u);
+    foreach (["$git/push", "$git/commit", '/api/personal/github/clone'] as $u) eq(403, $b->request('POST', $u, ['body' => '{}', 'headers' => ['Content-Type: application/json']])['status'], "$u without CSRF");
+    eq(403, $b->request('PUT', '/api/personal/github', ['body' => '{"token":"x"}', 'headers' => ['Content-Type: application/json']])['status']);
+    eq(404, $b->get('/api/nosuchtab/github')['status']);
+    eq(400, $b->get("$git/diff?path=" . rawurlencode('../secret'))['status']);
+    eq(404, $b->write('POST', "$git/reset", [], $csrf)['status']);
+    eq([], fs_log_since('personal', $n), 'runner untouched');
+
+    $token = 'github_pat_' . 'SITE0123456789';
+    eq([400, 'bad_token'], [($r = $b->write('PUT', '/api/personal/github', ['token' => 'wrong'], $csrf))['status'], $json($r)['error']['code']]);
+    eq(409, $b->write('POST', "$git/push", ['remote' => 'octo/app', 'branch' => 'main', 'sha' => str_repeat('a', 40)], $csrf)['status'], 'not connected');
+    $r = $b->write('PUT', '/api/personal/github', ['token' => $token], $csrf);
+    eq([200, true, 'octo'], [$r['status'], $json($r)['connected'], $json($r)['login']]);
+    ok(!str_contains($r['body'], $token), 'not in the reply');
+    ok(!str_contains(h_php_log(), $token), 'not in a log');
+    eq(false, $json($b->get('/api/work/github'))['connected'], 'another tab has its own');
+
+    $s = $json($b->get($git));
+    eq(['main', 'octo/app', 'src/a b.txt'], [$s['branch'], $s['remote'], $s['files'][0]['path']]);
+    $d = $json($b->get("$git/diff?path=" . rawurlencode('src/a b.txt') . '&evil=1'));
+    eq(["one\n", "two\n"], [$d['before'], $d['after']]);
+    $log = h_runner_log('personal');
+    eq('/projects/My%20repo/git/diff?path=src%2Fa+b.txt', end($log)['url'], 'only path reaches the runner');
+    eq(409, $b->write('POST', "$git/commit", ['message' => 'm', 'paths' => ['src/a b.txt'], 'stamp' => 'old'], $csrf)['status'], 'stale passes through');
+    $s = $json($b->write('POST', "$git/commit", ['message' => 'Blåbær', 'paths' => ['src/a b.txt'], 'stamp' => $s['stamp']], $csrf));
+    eq(['Blåbær', 1, 1], [$s['head']['subject'], $s['ahead'], count($s['files'])]);
+    $r = $b->write('POST', "$git/push", ['remote' => 'octo/app', 'branch' => 'main', 'sha' => $s['head']['sha']], $csrf);
+    eq([202, 'push', 'running'], [$r['status'], $json($r)['kind'], $json($r)['state']]);
+    $job = $json($r)['id'];
+    $b->get("/api/personal/github/jobs/$job");
+    eq('done', $json($b->get("/api/personal/github/jobs/$job"))['state']);
+    eq(0, $json($b->get($git))['ahead']);
+    $b->write('POST', "$git/branch", ['name' => 'topic', 'create' => true], $csrf);
+    $r = $b->write('POST', "$git/pull-request", ['remote' => 'octo/app', 'head' => 'topic', 'base' => 'main', 'title' => 'T', 'body' => '', 'draft' => false], $csrf);
+    eq([201, 7], [$r['status'], $json($r)['number']]);
+    $r = $b->write('POST', '/api/personal/github/clone', ['repo' => 'octo/app', 'project' => 'Copy'], $csrf);
+    eq(202, $r['status']);
+    eq(204, $b->write('DELETE', '/api/personal/github', [], $csrf)['status']);
+    eq(false, $json($b->get('/api/personal/github'))['connected']);
+});

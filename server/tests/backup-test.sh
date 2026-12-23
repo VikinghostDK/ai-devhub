@@ -20,6 +20,7 @@ echo keep > "$h/projects/Tagged/src/keep.txt"
 [ -s "$h/projects/Tagged/CACHEDIR.TAG" ] || { echo "test setup: no tag"; exit 1; }
 runuser -u $u -- sqlite3 "$h/data/runner.sqlite" "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES ('kept');" >/dev/null
 runuser -u $u -- bash -c "echo hello > '$h/work/c1/note.txt'; echo plan > '$h/projects/Garden/src/plan.md'; echo big > '$h/projects/Garden/node_modules/x/i.js'; echo c > '$h/projects/Garden/.cache/c'; echo secret > '$h/.claude/.credentials.json'"
+runuser -u $u -- bash -c "echo gh-secret > '$h/data/github.json'; echo gh-secret > '$h/data/github.json.1.tmp'; mkdir -p '$h/data/trash/t1/data' '$h/data/mcp'; echo own > '$h/data/trash/t1/data/github.json'; echo '{}' > '$h/data/mcp/x.json'"
 AIWS_HOME_ROOT=$root AIWS_BACKUP_DIR=$dest bash "$SRV/bin/aiws-backup" >/dev/null || bad "the backup ran"
 b="$dest/$(ls "$dest")/garden"
 [ -f "$b/projects.tar.gz" ] && ok "projects are in the backup" || bad "no projects in the backup"
@@ -30,6 +31,9 @@ grep -q "projects/Garden/node_modules" "$log" 2>/dev/null && grep -q "projects/G
 [ "$(stat -c %a "$log" 2>/dev/null)" = 600 ] && ok "...readable by root only" || bad "excluded.log mode"
 grep -rq secret "$dest" && bad "an AI login was copied" || ok "AI logins are never copied"
 [ "$(stat -c %a "$dest")" = 700 ] && ok "the backup folder is root-only" || bad "backup folder mode $(stat -c %a "$dest")"
+others=$(tar -tzf "$b/data-other.tar.gz" 2>/dev/null)
+grep -q '^data/github\.json' <<<"$others" && bad "the GitHub token was backed up" || ok "the GitHub token is left out"
+grep -q '^data/trash/t1/data/github\.json$' <<<"$others" && grep -q '^data/mcp/x\.json$' <<<"$others" && ok "...and nothing else of data/, not even a project's own file of that name" || bad "too much of data/ was left out"
 # Restore, exactly as server/README.md says (runner stopped; here there is none).
 rm -rf "$h/data" "$h/work" "$h/projects"
 runuser -u $u -- mkdir -p "$h/data"

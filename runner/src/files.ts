@@ -11,7 +11,7 @@ import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants as C, copyFileSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync,
-  readlinkSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync, fsyncSync,
+  readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeSync, fsyncSync,
 } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { open as openAsync, readdir as readdirAsync, lstat as lstatAsync, readlink as readlinkAsync, symlink as symlinkAsync, mkdir as mkdirAsync } from 'node:fs/promises';
@@ -532,11 +532,12 @@ export class Files {
       .sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name)));
   }
 
-  createProject(body: any): Project {
-    const name = body?.name;
-    if (typeof name !== 'string' || !name.trim() || name.length > 64 || cleanFileName(name) !== name) {
-      throw new ApiError(400, 'bad_name', 'Project names are up to 64 characters, without / \\ : * ? " < > | or a leading dot.');
-    }
+  createProject(body: any): Project { return this.newProject(this.checkProjectName(body?.name), null); }
+
+  // A finished folder (a clone) becomes a project in one step; it must lie on the same file system.
+  placeProject(name: string, folder: string): Project { return this.newProject(this.checkProjectName(name), folder); }
+
+  private newProject(name: string, folder: string | null): Project {
     return this.withDir(['projects'], (d) => {
       if (WIN && this.existsNoCase(d, name)) throw new ApiError(409, 'exists', 'That project exists.');
       // One step: a name that is taken rolls back, so the existing project keeps its memory.
@@ -546,12 +547,14 @@ export class Files {
           if (errCode(err) === 'EEXIST') throw new ApiError(409, 'exists', 'That project exists.');
           throw err;
         }
+        // The new folder is ours and empty: renaming over it replaces nothing of anyone's.
+        if (folder) try { renameSync(folder, `${d.path}/${name}`); } catch (err) { rmdirSync(`${d.path}/${name}`); throw err; }
       });
       return { name, updatedAt: this.now(), conversations: 0 };
     });
   }
 
-  private checkProjectName(name: unknown): string {
+  checkProjectName(name: unknown): string {
     if (typeof name !== 'string' || !name.trim() || name.length > 64 || cleanFileName(name) !== name) {
       throw new ApiError(400, 'bad_name', 'Project names are up to 64 characters, without / \\ : * ? " < > | or a leading dot.');
     }

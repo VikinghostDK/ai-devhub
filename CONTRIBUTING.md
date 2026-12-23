@@ -22,9 +22,11 @@ runner/                 the runner: one Node.js process per tab (TypeScript, run
   src/mcp*.ts           MCP servers: the registry, the catalogue, the limits, OAuth
   src/skills.ts         skills: the library, imports, the folder mounted for a turn
   src/servers.ts, ssh.ts  servers over SSH: keys, host keys, the agent for a turn
+  src/git.ts            Git in a project: state, diff, branch, commit, in a box without network
+  src/github.ts, git-net.ts  the GitHub connection and pull requests; clone, push and pull
   src/signin.ts         signing the AIs in from the page
   src/files.ts, uploads.ts  the project and conversation files
-  src/box/              scripts that run inside the box (git front, plain diff)
+  src/box/              scripts that run inside the box (git front, plain diff, the runner's own git work)
   dev/                  developer tools: cli-check.ts (the check run before a vendor program is switched in) and
                         live.ts (a hand-run check of the real adapters; it makes small real calls and uses your subscription)
   test/                 the tests (node:test)

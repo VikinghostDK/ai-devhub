@@ -42,14 +42,14 @@ export interface McpOptions {
   now?: () => number;
 }
 
-function writePrivate(path: string, data: unknown): void {
+export function writePrivate(path: string, data: unknown): void {
   const tmp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
 
-function readPrivate<T>(path: string): T | null {
+export function readPrivate<T>(path: string): T | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; }
 }
 

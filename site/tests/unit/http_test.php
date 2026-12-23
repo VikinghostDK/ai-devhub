@@ -202,6 +202,30 @@ test('project routes: a long Unicode name fits when encoded, up to one folder na
     }
 });
 
+test('git and GitHub: the contract\'s routes and nothing else', function () {
+    $p = 'projects/My%20site/git';
+    eq(['kind' => 'json', 'path' => "/$p", 'query' => []], aiws_route('GET', $p));
+    eq(['kind' => 'json', 'path' => "/$p/diff", 'query' => ['path']], aiws_route('GET', "$p/diff"));
+    foreach (['branch', 'commit', 'push', 'pull', 'pull-request'] as $a) {
+        eq(['kind' => 'json', 'path' => "/$p/$a", 'query' => []], aiws_route('POST', "$p/$a"), $a);
+        eq(405, aiws_route('GET', "$p/$a")['error'] ?? null, $a);
+    }
+    foreach (['GET', 'PUT', 'DELETE'] as $m) eq('/github', aiws_route($m, 'github')['path'] ?? null, $m);
+    eq('/github/clone', aiws_route('POST', 'github/clone')['path']);
+    eq('/github/jobs/a-1', aiws_route('GET', 'github/jobs/a-1')['path']);
+    foreach ([['POST', $p], ['POST', "$p/diff"], ['POST', 'github'], ['GET', 'github/clone'], ['DELETE', 'github/jobs/a']] as [$m, $r]) eq(405, aiws_route($m, $r)['error'] ?? null, "$m $r");
+    foreach (["$p/", "$p/reset", "$p/push/x", "$p/pushx", 'projects/../git', 'projects/%2e%2e/git', 'projects/a%2Fb/git/diff', 'projects/a%252Fb/git/push', 'projects/a%00/git',
+              'github/', 'github/token', 'github/jobs', 'github/jobs/a%2Fb', 'github/jobs/' . str_repeat('a', 65)] as $bad) {
+        foreach (['GET', 'POST'] as $m) ok(in_array(aiws_route($m, $bad)['error'] ?? null, [404, 405], true), "$m $bad");
+    }
+    // Projects called "git" and "github" are still projects.
+    eq('/projects/git/git', aiws_route('GET', 'projects/git/git')['path']);
+    eq('/projects/git', aiws_route('PATCH', 'projects/git')['path']);
+    eq('path=src%2Fa+b.txt', aiws_route_query("/$p/diff", ['path' => 'src/a b.txt', 'x' => '1']));
+    foreach (['../x', '/etc/passwd', "a\0b", 'a//b', ['a']] as $bad) throws(fn() => aiws_route_query("/$p/diff", ['path' => $bad]), AiwsHttpError::class);
+    foreach (['branch', 'push'] as $a) eq('', aiws_route_query("/$p/$a", ['path' => 'a', 'force' => '1']), $a);
+});
+
 test('review changes: list, one file by relative path, undo; nothing else', function () {
     $base = 'conversations/c_1/changes';
     eq(['kind' => 'json', 'path' => "/$base", 'query' => []], aiws_route('GET', $base));
