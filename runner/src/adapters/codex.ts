@@ -193,6 +193,17 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
     const outputs = new Map<string, OutputBuffer>();
     let lastTextItem: string | null = null;
     let textSoFar = false;
+    const streamed = new Set<string>();
+    const delivered = new Set<string>();
+    const emitText = (id: string, delta: string) => {
+      if (!delta) return;
+      if (lastTextItem !== id) {
+        if (textSoFar) core.emit({ type: 'text', delta: '\n\n' });
+        lastTextItem = id;
+      }
+      textSoFar = true;
+      core.emit({ type: 'text', delta });
+    };
     let usage = { input: 0, output: 0, contextUsed: null as number | null, contextSize: null as number | null };
 
     const imagesBefore = listImages(req.cwd);
@@ -229,10 +240,10 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
       if (params.threadId && threadId && params.threadId !== threadId) return; // helper agents' threads
       switch (method) {
         case 'item/agentMessage/delta':
-          if (typeof params.delta !== 'string') return;
-          if (lastTextItem !== params.itemId) { if (textSoFar) core.emit({ type: 'text', delta: '\n\n' }); lastTextItem = params.itemId; }
-          textSoFar = true;
-          core.emit({ type: 'text', delta: params.delta });
+          if (typeof params.delta === 'string' && params.delta && !delivered.has(params.itemId)) {
+            streamed.add(params.itemId);
+            emitText(params.itemId, params.delta);
+          }
           return;
         case 'item/reasoning/summaryTextDelta':
           if (typeof params.delta === 'string') core.emit({ type: 'thinking', delta: params.delta });
@@ -252,6 +263,24 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
         case 'item/completed': {
           const item = params.item;
           if (!isObj(item)) return;
+          // Async notices can arrive as a complete item without any text deltas.
+          if (item.type === 'agentMessage' && item.delivery === 'async') {
+            if (!item.id || delivered.has(item.id)) return;
+            delivered.add(item.id);
+            const mode = item.moderation?.display?.mode;
+            if (item.moderation?.moderated || (mode && mode !== 'show')) return;
+            const text = typeof item.text === 'string' ? item.text : '';
+            if (!streamed.has(item.id)) emitText(item.id, text);
+            if (Array.isArray(item.questions)) {
+              for (const q of item.questions) {
+                if (typeof q?.title !== 'string' || !q.title || text.includes(q.title)) continue;
+                const choices = Array.isArray(q.options) ? q.options.filter((o: unknown) => typeof o === 'string') : [];
+                const prefix = lastTextItem === item.id ? '\n\n' : '';
+                emitText(item.id, prefix + [q.title, ...choices.map((o: string) => '- ' + o)].join('\n'));
+              }
+            }
+            return;
+          }
           items.set(item.id, item);
           tool(item);
           if (item.type === 'imageGeneration' && typeof item.savedPath === 'string') {

@@ -357,3 +357,22 @@ test('codex reads no project document by itself; the runner hands over the top o
   p = await run(cwd => { try { fs.symlinkSync(outside, path.join(cwd, 'AGENTS.md')); } catch { linked = false; } });
   if (linked) assert.equal(p.developerInstructions, 'You are in a shared room.', 'a linked AGENTS.md is not read');
 });
+
+test('async notices and questions appear once even without streamed text', async () => {
+  const e = env();
+  const msg = (id: string, text: string, extra = {}) => note('item/completed', {
+    item: { type: 'agentMessage', id, text, delivery: 'async', ...extra },
+  });
+  const a = createCodexAdapter(e.deps('fake-rpc.ts', e.scenario([...head(),
+    delta('Checking'), msg('m1', 'Checking', {delivery:null}),
+    msg('m2', 'Run this command.'), msg('m2', 'Run this command.'), delta('Run this command.', 'm2'),
+    msg('m3', '', {questions:[{title:'Which server?', options:['One','Two']}, {title:'What time?'}]}),
+    delta('Progress', 'm4'), msg('m4', 'Progress'),
+    msg('m5', 'Hidden', {moderation:{moderated:true}}),
+    msg('blocked', 'Hidden', {moderation:{display:{mode:'block'}}}),
+    note('item/completed', {threadId:'other', item:{id:'other',type:'agentMessage',delivery:'async',text:'Other thread'}}),
+    delta('Done', 'm6'), completed()])));
+  const r = start(a, request(e.cwd));
+  assert.equal((await timeout(r.handle.done)).status, 'completed');
+  assert.equal(r.text(), 'Checking\n\nRun this command.\n\nWhich server?\n- One\n- Two\n\nWhat time?\n\nProgress\n\nDone');
+});
