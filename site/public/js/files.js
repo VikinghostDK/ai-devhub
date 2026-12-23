@@ -106,11 +106,17 @@ export function createFileManager(client, env = {}) {
     const kind = previewKind(e);
     if (kind === 'image' || kind === 'pdf') { state.preview = { entry: e, kind, url: fileUrl(e.path) }; changed(); return; }
     if (kind !== 'text') { state.preview = { entry: e, kind: 'none' }; changed(); return; }
-    state.preview = { entry: e, kind: 'text', loading: true }; changed();
+    const mine = state.preview = { entry: e, kind: 'text', loading: true };
+    changed();
+    // A late answer never takes the place of a file opened since: a save would go to the wrong one.
     try {
       const r = await call('GET', '/fs/text', { path: e.path });
+      if (state.preview !== mine) return;
       state.preview = { entry: e, kind: 'text', text: r.text, original: r.text, version: r.version, truncated: !!r.truncated, dirty: false, conflict: false };
-    } catch (err) { state.preview = { entry: e, kind: 'none', error: err.message }; }
+    } catch (err) {
+      if (state.preview !== mine) return;
+      state.preview = { entry: e, kind: 'none', error: err.message };
+    }
     changed();
   }
 

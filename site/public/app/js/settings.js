@@ -142,7 +142,7 @@ export default function settings(ctx, qr, switchRoom) {
       run(() => client.addTab(data), result => {
         const added = ctx.tabs().find(t => t.id === result?.id) || ctx.tabs().find(t => !before.has(t.id));
         close();
-        if (added) ctx.files.guard(() => switchRoom(added.id));
+        if (added) ctx.leave(() => switchRoom(added.id));
         ctx.ui.toast(data.title + ' is ready.');
       }, 'Creating the account and network… This can take up to a minute.');
     }
@@ -151,9 +151,9 @@ export default function settings(ctx, qr, switchRoom) {
       form([field('Title (1–24 characters)', title), choices], tab ? 'Save changes' : 'Add tab', save),
       tab && btn('Remove tab', () => {
         const open = () => run(() => client.account(), a => remove(tab, a.auth));
-        if (tab.id === client.state.category && ctx.inFiles()) {
+        if (tab.id === client.state.category && (ctx.inFiles() || ctx.workspace.dirty())) {
           close();
-          ctx.files.guard(() => { page('Remove tab', []); open(); });
+          ctx.leave(() => { page('Remove tab', []); open(); });
         } else open();
       }, 'plain danger', 'trash')
     ], () => tabs());

@@ -1,21 +1,21 @@
 // The file manager, as in the design: projects and conversation folders, a folder view with sorting and
-// search, previews of text, code, images and PDF (pdf.js, loaded only when a PDF is opened), a text
-// editor with the version check, upload of files and folders, download (folders as ZIP), rename, move,
-// copy, trash and restore, and the "read only while an AI writes" lock. Logic: /js/files.js.
+// search, upload of files and folders, download (folders as ZIP), rename, move, copy, trash and restore, and
+// the "read only while an AI writes" lock. Looking at a file and editing it: fileviewer.js. Logic: /js/files.js.
+
+const { default: fileViewer, kind, download: downloadOf } = await import('./fileviewer.js' + new URL(import.meta.url).search);
 
 export default function filesView(ctx) {
   const { h, icon, folderMark, fill, $, all, button, mini, timestamp, bytes } = ctx.dom;
   const { client, fm } = ctx;
   const { dialog, form, toast, promptBox } = ctx.ui;
   const storage = $('#storage'), chat = $('#chat'), projects = $('#projects'), query = $('#findFile');
-  const RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
-  const CODE = /\.(jsx?|mjs|cjs|tsx?|css|py|json|java|html?|sh|c|cpp|rb|rs|go|xml|vue|yaml|yml|sql|php|toml|ini)$/i;
 
   let cwd = null;             // folder path on screen; null: Trash
-  let opened = null;          // the entry being previewed
-  let edit = false, order = 'name', descending = false, previewToken = 0, pdfDoc = null, pdfLib = null;
+  let order = 'name', descending = false;
   let roots = [];             // FsEntry of every project and conversation folder
   let keepBottom = false;
+  const viewer = fileViewer(ctx, { fm, editorId: 'editor' });
+  const { writer, editable } = viewer;
 
   const inFiles = () => !storage.hidden;
   const trashMode = () => !cwd;
@@ -24,16 +24,7 @@ export default function filesView(ctx) {
   const labelOf = (e) => (e ? (e.path.startsWith('conversations/') && e.path.split('/').length === 2 ? e.label || e.name : e.name) : '');
   const isOwn = (r) => !!r && r.path.startsWith('conversations/');
   const linked = (rootPath) => client.state.conversations.filter((c) => ctx.folderPath(c) === rootPath);
-  const writer = (p) => { const r = rootOf(p); return r ? client.state.conversations.find((c) => c.busy && ctx.folderPath(c) === r) || null : null; };
   const folder = (e) => e.kind === 'folder';
-  function kind(e) {
-    if (folder(e)) return 'folder';
-    const mime = String(e.mime || '').toLowerCase();
-    if (mime === 'application/pdf' || /\.pdf$/i.test(e.name)) return 'pdf';
-    if (RASTER.includes(mime)) return 'image';
-    return CODE.test(e.name) ? 'codefile' : 'text';
-  }
-  const editable = (e) => !folder(e) && ['text', 'codefile'].includes(kind(e)) && ctx.previewKind(e) === 'text';
   const describe = (e) => (folder(e) ? '' : bytes(e.size));
   const when = (e) => timestamp(e.deletedAt || e.modifiedAt || Date.now());
   function ancestors(p) {
@@ -74,12 +65,7 @@ export default function filesView(ctx) {
     if (keepBottom) requestAnimationFrame(() => { const s = $('#scroll'); s.scrollTop = s.scrollHeight; });
   }
 
-  function guard(next) {
-    const ed = $('#editor');
-    if (edit && ed && ed.value !== ed.defaultValue) {
-      form('Discard unsaved changes?', h('p', { text: 'Your edits to ' + opened.name + ' will be lost.' }), 'Discard', () => { const n = opened; preview(n); next(); });
-    } else next();
-  }
+  const guard = (next) => viewer.guard(next, preview);
 
   function navigate(path) {
     guard(async () => {
@@ -131,7 +117,7 @@ export default function filesView(ctx) {
         const setup = ctx.models.creation();
         if (setup.mode === 'compare' && setup.participants.length < 2) { toast('Add another AI to use Compare.'); return; }
         if (await client.createConversation({ ...setup, project: r.name })) ctx.goChat();
-      } else { ctx.goChat(); await client.openConversation(items[+id].id); }
+      } else ctx.leave(async () => { ctx.goChat(); await client.openConversation(items[+id].id); }, items[+id]);
     });
   });
 
@@ -157,15 +143,15 @@ export default function filesView(ctx) {
     memoryButton.setAttribute('aria-label', memoryButton.title);
     ctx.git.draw();
     fill($('#linked'), icon('chat', 16), String(count), h('span', { class: 'wide', text: 'conversation' + (count === 1 ? '' : 's') }));
-    $('#browserPane').hidden = !!opened;
-    $('#inspect').hidden = !opened;
+    $('#browserPane').hidden = !!viewer.entry();
+    $('#inspect').hidden = !viewer.entry();
     $('#create').hidden = $('#upload').hidden = !cwd;
     const trail = $('.trail');
     trail.hidden = !cwd || cwd === rootOf(cwd);
     fill(trail, ancestors(cwd).map((a, i) => [i ? icon('right', 14) : null, button(String(i), a.name, '', 'cut')]));
     query.placeholder = 'Search';
     query.setAttribute('aria-label', cwd ? 'Search files by name in ' + (ancestors(cwd).at(-1) || {}).name : 'Search trash by name');
-    if (!opened) renderResults();
+    if (!viewer.entry()) renderResults();
     updateLock();
   }
   $('.paneTitle').onclick = (e) => { const b = e.target.closest('button'); if (b && cwd) actionMenu(rootEntryOrFake(), b); };
@@ -176,22 +162,22 @@ export default function filesView(ctx) {
     if (!inFiles()) return;
     const item = cwd && writer(cwd);
     const w = $('#writing');
-    const t = fm.state.preview;
-    const banner = item ? [icon('lock', 16), h('span', { text: `Read only while AI writes in “${item.title}”.` }), button('visit', 'View chat', '', 'visit')]
-      : t && t.conflict ? [icon('lock', 16), h('span', { text: 'This file changed since you opened it. Your edit is still here.' }), button('reload', 'Load the new version', '', 'visit')]
-        : t && t.truncated && opened ? [icon('lock', 16), h('span', { text: 'Only the first 2 MB is shown. Download the file to see all of it.' })] : null;
-    const key = JSON.stringify([item && item.id, t && t.conflict, t && t.truncated && !!opened]);
-    if (w.dataset.key !== key) { w.dataset.key = key; fill(w, banner ? h('div', { class: 'lock' }, banner) : null); }
+    const said = viewer.notice(item);
+    const key = said ? said.key : '';
+    if (w.dataset.key !== key) {
+      w.dataset.key = key;
+      fill(w, said && h('div', { class: 'lock' }, icon('lock', 16), h('span', { text: said.text }), said.action && button(said.action, said.label, '', 'visit')));
+    }
     for (const el of all('#upload,#create,#inspect [data-do="edit"],#inspect [data-do="save"]')) el.disabled = !!item;
-    if ($('#editor')) $('#editor').readOnly = !!item;
+    viewer.lock();
     renderProjects();
   }
   $('#writing').onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.do === 'reload') { fm.reloadText().then(() => preview(opened, true)); return; }
+    if (b.dataset.do === 'reload') { fm.reloadText().then(() => preview(viewer.entry(), true)); return; }
     const item = writer(cwd);
-    if (item) guard(async () => { ctx.goChat(); await client.openConversation(item.id); });
+    if (item) ctx.leave(async () => { ctx.goChat(); await client.openConversation(item.id); }, item);
   };
 
   function fileGlyph(e) {
@@ -272,10 +258,10 @@ export default function filesView(ctx) {
     const used = root && linked(n.path).length;
     const action = (id, label, symbol, disabled = false) => h('button', { type: 'button', class: id === 'trash' ? 'choice danger' : 'choice', 'data-do': id, disabled }, icon(symbol), label);
     dialog(labelOf(n) || n.name, [
-      editable(n) ? action('edit', 'Edit text', 'edit', frozen || edit) : null,
+      editable(n) ? action('edit', 'Edit text', 'edit', frozen || viewer.editing()) : null,
       action('download', folder(n) ? 'Download ZIP' : 'Download', 'download'), h('hr'),
-      action('rename', 'Rename', 'edit', frozen || edit || (root && isOwn(n))), root ? null : action('move', 'Move to…', 'move', frozen || edit),
-      action('copy', 'Copy to…', 'copy'), h('hr'), action('trash', 'Move to trash', 'trash', frozen || !!used || edit || (root && isOwn(n))),
+      action('rename', 'Rename', 'edit', frozen || viewer.editing() || (root && isOwn(n))), root ? null : action('move', 'Move to…', 'move', frozen || viewer.editing()),
+      action('copy', 'Copy to…', 'copy'), h('hr'), action('trash', 'Move to trash', 'trash', frozen || !!used || viewer.editing() || (root && isOwn(n))),
       used ? h('p', { class: 'muted', text: 'Linked conversations need this folder.' }) : null,
     ], (id) => {
       promptBox.close();
@@ -314,7 +300,7 @@ export default function filesView(ctx) {
             return;
           }
           if (!(await fm.rename(n.path, name))) return lastError('This name is already in use.');
-          if (opened && opened.path === n.path) clearPreview();
+          if (viewer.entry()?.path === n.path) clearPreview();
           renderFiles();
           return;
         }
@@ -370,7 +356,7 @@ export default function filesView(ctx) {
       const ok = moving ? await fm.move([n.path], target) : await fm.copy([n.path], target);
       if (!ok) { el.disabled = false; $('#problem').textContent = moving && fm.state.error && fm.state.error.status === 409 ? 'That name is in use here. Rename the item first.' : lastError('That did not work.'); return; }
       promptBox.close();
-      if (moving && opened) clearPreview();
+      if (moving && viewer.entry()) clearPreview();
       renderFiles();
       toast((moving ? 'Moved' : 'Copied') + ' to ' + pathText(target));
     });
@@ -399,12 +385,7 @@ export default function filesView(ctx) {
     toast('Restored ' + n.name);
   }
 
-  function download(n) {
-    const a = h('a', { href: fm.downloadUrl(n), download: n.name + (folder(n) ? '.zip' : '') });
-    document.body.append(a);
-    a.click();
-    a.remove();
-  }
+  const download = (n) => downloadOf(ctx, fm, n);
 
   $('#create').onclick = (e) => dialog('New', [button('folder', 'New folder', 'folder'), button('file', 'New file', 'text')], (id) => nameDialog(id), e.currentTarget);
   $('#upload').onclick = (e) => dialog('Upload', [button('Files', 'Upload files', 'text'), button('Folder', 'Upload folder', 'folder')], (id) => {
@@ -459,118 +440,40 @@ export default function filesView(ctx) {
 
   // ---- Preview and editing -------------------------------------------------------------------------
   function clearPreview() {
-    previewToken++;
-    opened = null;
-    edit = false;
-    if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
+    viewer.clear();
     $('#inspect').replaceChildren();
-    if (fm.state.preview) fm.closePreview();
-  }
-
-  async function pdfLibrary() {
-    const v = encodeURIComponent(document.body.dataset.v || '');
-    // pdf.js runs its parser on this page ("fake worker"): Trusted Types allow no worker script URL.
-    globalThis.pdfjsWorker = await import('/app/pdf/pdf.worker.min.js?v=' + v);
-    return import('/app/pdf/pdf.min.js?v=' + v);
-  }
-  async function showPDF(url, token) {
-    const lib = await (pdfLib ??= pdfLibrary());
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (!res.ok) throw new Error('fetch');
-    const doc = await lib.getDocument({ data: await res.arrayBuffer(), useSystemFonts: true, useWasm: false, isEvalSupported: false }).promise;
-    if (token !== previewToken) { doc.destroy(); return; }
-    pdfDoc = doc;
-    const host = $('#content');
-    host.replaceChildren(h('div', { class: 'tabs' }, mini('prev', 'Previous page', 'back'), h('span'), mini('next', 'Next page', 'arrow')), h('canvas'));
-    let number = 1;
-    async function draw() {
-      const [prev, next] = host.querySelectorAll('button');
-      prev.disabled = next.disabled = true;
-      host.querySelector('span').textContent = number + ' / ' + doc.numPages;
-      try {
-        const page = await doc.getPage(number);
-        if (token !== previewToken) return;
-        const base = page.getViewport({ scale: 1 }), viewport = page.getViewport({ scale: Math.min(1800 / base.width, 3000 / base.height) });
-        const canvas = host.querySelector('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        await page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport }).promise;
-        prev.disabled = number === 1;
-        next.disabled = number === doc.numPages;
-        prev.onclick = () => { number--; draw(); };
-        next.onclick = () => { number++; draw(); };
-      } catch { if (token === previewToken) noPreview(); }
-    }
-    await draw();
-  }
-  function noPreview() {
-    $('#content')?.replaceChildren(h('div', { class: 'blank', text: 'Preview unavailable. Download to open this file.' }));
-    $('#inspect [data-do=edit]')?.remove();
   }
 
   async function preview(n, editing = false) {
-    clearPreview();
-    opened = n;
-    const token = previewToken, k = kind(n), text = ['text', 'codefile'].includes(k) && ctx.previewKind(n) === 'text';
-    edit = editing && text && !writer(n.path);
+    const edit = viewer.begin(n, editing), k = kind(n);
     $('#browserPane').hidden = true;
     $('#inspect').hidden = false;
     fill($('#inspect'), h('div', { class: 'previewNav' }, button('back', 'Files', 'back', 'plain'),
       h('div', { class: 'fileActions' }, edit ? [button('cancel', 'Cancel', '', 'plain'), button('save', 'Save', '', 'primary')]
-        : [text ? button('edit', 'Edit', 'edit', 'secondary') : null, mini('download', 'Download', 'download'), mini('options', 'File actions', 'more')])),
+        : [editable(n) ? button('edit', 'Edit', 'edit', 'secondary') : null, mini('download', 'Download', 'download'), mini('options', 'File actions', 'more')])),
       h('div', { class: 'previewBox' }, h('div', { class: 'line' }, icon(k === 'folder' ? 'folder' : k, 20), h('strong', { text: n.name }), h('span', { class: 'muted', text: describe(n) })),
         h('div', { id: 'content' }, h('p', { class: 'summaryLine', text: 'Opening…' }))));
     $('#fileSpace').scrollTop = 0;
-    const host = $('#content');
     updateLock();
-    try {
-      if (text) {
-        await fm.openPreview(n);
-        const p = fm.state.preview;
-        if (token !== previewToken) return;
-        if (!p || p.kind !== 'text' || p.error) throw new Error('text');
-        if (p.truncated) { edit = false; $('#inspect [data-do=edit]')?.remove(); }
-        if (edit) {
-          const editor = h('textarea', { id: 'editor', spellcheck: 'false', 'aria-label': 'Edit text' });
-          host.replaceChildren(editor);
-          editor.defaultValue = editor.value = p.text;
-          editor.readOnly = !!writer(n.path);
-          editor.focus();
-          editor.oninput = () => fm.editText(editor.value);
-          editor.onkeydown = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('#inspect [data-do=save]').click(); } };
-        } else {
-          const pre = h('pre', { tabindex: '0' });
-          if (k === 'codefile') ctx.highlight(pre, p.text); else pre.textContent = p.text || 'Empty file';
-          host.replaceChildren(pre);
-        }
-        updateLock();
-      } else if (k === 'image') {
-        const img = new Image();
-        img.className = 'picture';
-        img.alt = n.name;
-        img.onerror = () => { if (token === previewToken) noPreview(); };
-        img.src = fm.fileUrl(n.path);
-        host.replaceChildren(img);
-      } else if (k === 'pdf') await showPDF(fm.fileUrl(n.path), token);
-      else throw new Error('none');
-    } catch { if (token === previewToken) { if (edit) { await preview(n); return; } noPreview(); } }
+    await viewer.show($('#content'), { ready: updateLock, again: () => preview(n), noEdit: () => $('#inspect [data-do=edit]')?.remove(),
+      save: () => $('#inspect [data-do=save]').click() });
   }
 
   $('#inspect').onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b || !b.dataset.do) return;
-    const id = b.dataset.do, n = opened;
+    const id = b.dataset.do, n = viewer.entry();
     if (id === 'back') guard(() => { clearPreview(); renderFiles(); });
     if (id === 'download') download(n);
     if (id === 'options') actionMenu(n, b);
     if (id === 'edit') preview(n, true);
     if (id === 'cancel') guard(() => preview(n));
     if (id === 'save' && $('#editor') && !locked(n.path)) {
-      fm.editText($('#editor').value);
       b.disabled = true;
-      const ok = await fm.saveText();
+      const { ok, here } = await viewer.save();
       b.disabled = false;
-      if (ok) { $('#editor').defaultValue = $('#editor').value; await fm.refresh(); preview(fm.state.entries.find((x) => x.path === n.path) || n); toast('Saved ' + n.name); }
+      if (!here) return;
+      if (ok) { await fm.refresh(); preview(fm.state.entries.find((x) => x.path === n.path) || n); toast('Saved ' + n.name); }
       else if (!fm.state.preview || !fm.state.preview.conflict) toast(lastError('The file was not saved.'));
       updateLock();
     }
@@ -586,8 +489,8 @@ export default function filesView(ctx) {
   document.addEventListener('keydown', (e) => {
     if (!inFiles() || $('dialog[open]') || $('#drawer').classList.contains('open')) return;
     if (e.key === 'Escape') {
-      if (edit) guard(() => preview(opened));
-      else if (opened) { clearPreview(); renderFiles(); }
+      if (viewer.editing()) guard(() => preview(viewer.entry()));
+      else if (viewer.entry()) { clearPreview(); renderFiles(); }
       else if (query.value) { query.value = ''; fm.clearSearch(); renderResults(); }
       else if (cwd && cwd !== rootOf(cwd)) navigate(cwd.split('/').slice(0, -1).join('/'));
       else ctx.files.guard(ctx.goChat);
@@ -597,7 +500,7 @@ export default function filesView(ctx) {
   function draw() {
     if (!inFiles()) return;
     uploadProgress();
-    if (!opened) renderResults();
+    if (!viewer.entry()) renderResults();
     updateLock();
     renderFiles.lastLinked !== linked(rootOf(cwd)).length && renderFiles();
     renderFiles.lastLinked = linked(rootOf(cwd)).length;

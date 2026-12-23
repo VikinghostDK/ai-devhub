@@ -304,3 +304,19 @@ test('pieces, retries, finish and cancel of a chunked upload stay in their categ
   await fm.cancelUpload(fm.state.uploads.at(-1));
   assert.ok(c.calls.some((x) => x.method === 'DELETE' && x.path === '/api/work/fs/upload/u9'), 'given up in its own category');
 });
+
+test('a late answer for one file never takes the place of the file opened since', async () => {
+  const slow = Promise.withResolvers();
+  const c = fakeClient({});
+  c.api = async (method, path) => { if (!path.includes('a.txt')) return { text: 'B', version: 'vb' }; await slow.promise; return { text: 'A', version: 'va' }; };
+  const fm = createFileManager(c);
+  const first = fm.openPreview(entry('projects/P/a.txt'));
+  await fm.openPreview(entry('projects/P/b.txt'));
+  slow.resolve();
+  await first;
+  assert.deepEqual([fm.state.preview.entry.name, fm.state.preview.text], ['b.txt', 'B']);
+  const again = fm.openPreview(entry('projects/P/a.txt'));
+  fm.closePreview();
+  await again;
+  assert.equal(fm.state.preview, null);
+});

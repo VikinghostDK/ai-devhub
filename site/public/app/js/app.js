@@ -4,7 +4,7 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod, workspaceMod, workspaceViewMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
@@ -13,6 +13,7 @@ const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod,
   load('/js/diff.js'), load('/app/js/changesview.js'),
   load('/js/git.js'), load('/app/js/gitview.js'), load('/app/js/githubview.js'),
   load('/js/notices.js'),
+  load('/js/workspace.js'), load('/app/js/workspaceview.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -37,7 +38,7 @@ const mode = $('.mode select'), rooms = $('#rooms');
 const defaultPlaceholder = input.placeholder;
 
 const ctx = {
-  dom, client, fm, mcp, skills, memory: memoryMod, diff: diffMod, gitRules: gitMod, jobs: gitMod.createJobs(client),
+  dom, client, fm, mcp, skills, memory: memoryMod, diff: diffMod, gitRules: gitMod, workspaceRules: workspaceMod, jobs: gitMod.createJobs(client),
   renderMarkdown: clientMod.renderMarkdown, isInlineImage: clientMod.isInlineImage,
   previewKind: filesMod.previewKind, highlight: threadMod.highlight, createFileManager: filesMod.createFileManager,
   skillsState: () => skills.state,
@@ -60,6 +61,14 @@ const ctx = {
     const m = p && p.models.find((x) => x.id === id);
     return m ? m.resolves || m.label : String(id);
   },
+  /** Who wrote a message: { index (of its mark), name }. */
+  speaker(m) {
+    const index = PROVIDERS.indexOf(m.author);
+    return { index, name: ctx.team.speaker(m, ctx.current()) || NAMES[index] || m.author };
+  },
+  /** next(), after asking when it would throw away unsaved edits. conv: the conversation it leads to. */
+  leave: (next, conv) => ctx.files.guard(() => ctx.workspace.guard(next, conv)),
+  choose: (id) => choose(id),
   draw: () => schedule(),
 };
 ctx.ui = uiMod.default(ctx);
@@ -77,6 +86,7 @@ ctx.tabs = () => [...client.state.categories].sort((a, b) => a.order - b.order);
 ctx.settings = settingsMod.default(ctx, qrMod, switchRoom);
 ctx.github = githubViewMod.default(ctx);
 ctx.connections = connectionsMod.default(ctx, PROVIDERS, NAMES);
+ctx.workspace = workspaceViewMod.default(ctx);
 const activity = activityMod.default(ctx, openActivity);
 ctx.noticeKinds = noticesMod.KINDS;
 ctx.notices = noticesMod.createNotices({
@@ -110,7 +120,7 @@ function drawRooms(s) {
 rooms.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-id]');
   if (!b) return;
-  ctx.files.guard(() => switchRoom(b.dataset.id));
+  ctx.leave(() => switchRoom(b.dataset.id));
 });
 
 async function switchRoom(id) {
@@ -138,8 +148,9 @@ async function goCategory(id, conversationId) {
 let chosenSince = false;
 
 function openActivity(category, id) {
-  ctx.files.guard(async () => {
+  ctx.leave(async () => {
     toggleDrawer(false);
+    ctx.workspace.uncover();
     if (category !== client.state.category) {
       search.value = '';
       goChat();
@@ -148,7 +159,7 @@ function openActivity(category, id) {
     requestAnimationFrame(() => {
       if (ctx.current()?.id === id && client.pendingApprovals().length) ctx.thread.reviewPending();
     });
-  });
+  }, category === client.state.category ? client.state.conversations.find((c) => c.id === id) : null);
 }
 /** A category opens on its newest conversation; with none, on an empty one that is made when used. */
 async function openNewest() {
@@ -192,7 +203,7 @@ $('#list').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.archived) { client.showArchived(b.dataset.archived === '1'); return; }
-  choose(b.dataset.id);
+  ctx.leave(() => choose(b.dataset.id), client.state.conversations.find((c) => c.id === b.dataset.id));
 });
 search.addEventListener('input', () => client.search(search.value));
 
@@ -562,10 +573,18 @@ $('#new').onclick = () => {
     if (client.state.search) client.search('');
     const setup = choice.value();
     if (setup.mode === 'compare' && setup.participants.length < 2) return 'Add another AI to use Compare.';
-    const c = await client.createConversation({ ...setup, project: sel.value || null });
-    if (!c) return client.state.error?.message || 'The conversation could not be started.';
-    goChat();
-    setTimeout(() => input.focus());
+    const project = sel.value || null;
+    let error;
+    const start = async () => {
+      const c = await client.createConversation({ ...setup, project });
+      if (!c) { error = client.state.error?.message || 'The conversation could not be started.'; return; }
+      goChat();
+      setTimeout(() => input.focus());
+    };
+    let begun;
+    ctx.workspace.guard(() => { begun = start(); }, { id: '', project });
+    await begun;                       // undefined while the question about unsaved edits stands here instead
+    return error;
   });
   sel.onchange = () => { hint.textContent = sel.value ? 'All conversations in this project share its files and memory. Shared memory entries go to every AI you work with here.' : 'Start with an empty folder just for this conversation.'; };
   sel.onchange();
@@ -662,6 +681,7 @@ function draw() {
   drawHead(s);
   drawComposer(s);
   if (!ctx.inFiles()) ctx.thread.draw();
+  ctx.workspace.draw();
   ctx.files.draw();
   ctx.git.draw();
   activity.draw(s, roomsKey, listKey);
