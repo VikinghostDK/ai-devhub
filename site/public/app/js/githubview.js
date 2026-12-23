@@ -103,9 +103,9 @@ export default function githubView(ctx) {
       form(field(s.connected ? 'New token' : 'Token', token), s.connected ? 'Replace token' : 'Connect', connect),
     ];
 
-    const name = h('input', { autocomplete: 'name', maxlength: 200, required: true, value: s.name });
-    const email = h('input', { type: 'email', autocomplete: 'email', maxlength: 200, required: true, value: s.email });
-    const identity = [h('h3', { text: 'Name on your commits' }), note('Everyone who can see the repository can see these.'),
+    const name = h('input', { autocomplete: 'name', maxlength: 200, value: s.name });
+    const email = h('input', { type: 'email', autocomplete: 'email', maxlength: 200, value: s.email });
+    const identity = [h('h3', { text: 'Name on your commits' }), note('Everyone who can see the repository can see these.' + (s.connected ? ' Leave them empty to use the ones from GitHub.' : '')),
       form([field('Name', name), field('E-mail', email)], 'Save name', () =>
         change(() => client.api('PUT', at + '/github', { name: name.value.trim(), email: email.value.trim() }, { timeoutMs: 30_000 }), 'Saving…', () => 'Name saved.'))];
 
@@ -164,7 +164,8 @@ export default function githubView(ctx) {
       try {
         job = await client.api('POST', at + '/github/clone', { repo: from, project: to, ...(ref ? { branch: ref } : {}) }, { timeoutMs: 60_000 });
         if (!job?.id) throw new Error('The server gave no clear answer. Look for the project before you try again.');
-        job = await jobs.follow(at, job, () => open_() && client.state.category === mineTab);
+        job = await jobs.follow(at, job, () => open_() && client.state.category === mineTab,
+          (text) => { progress.textContent = `Cloning ${from} · ${text}… You can close this window; it goes on.`; });
       } catch (e) { error = e; }
       const sameTab = client.state.category === mineTab, seen = open_() && sameTab;
       if (sameTab) {

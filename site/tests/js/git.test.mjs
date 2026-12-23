@@ -36,7 +36,7 @@ const git = (extra = {}) => ({ repository: true, problem: null, branch: 'feature
   branches: ['feature/a', 'main'], defaultBranch: 'main', files: [], truncated: false, busy: false, stamp: 's1', ...extra });
 
 test('one next step for every state', () => {
-  const cases = [[null, 0, 'none'], [git({ repository: false }), 0, 'none'], [git({ problem: 'x' }), 1, 'none'], [git({ branch: null }), 1, 'detached'], [git(), 2, 'commit'],
+  const cases = [[null, 0, 'none'], [git({ repository: false }), 0, 'none'], [git({ problem: 'x' }), 1, 'blocked'], [git({ repository: false, problem: 'x' }), 1, 'none'], [git({ branch: null }), 1, 'detached'], [git(), 2, 'commit'],
     [git({ head: null }), 0, 'empty'], [git({ remote: null }), 0, 'local'], [git({ remote: 'x y/z' }), 0, 'local'], [git({ behind: 2 }), 0, 'pull'], [git({ behind: 2, ahead: 1 }), 0, 'diverged'],
     [git({ ahead: 1 }), 0, 'push'], [git({ upstream: false, ahead: null, behind: null }), 0, 'push'], [git(), 0, 'pull-request'], [git({ branch: 'main' }), 0, 'synced'], [git({ branch: 'master', defaultBranch: null }), 0, 'synced']];
   for (const [s, n, step] of cases) assert.equal(rules.nextStep(s, n), step);
@@ -238,6 +238,9 @@ test('while an AI works in the project nothing can be committed or updated', asy
   p.state.current.conversation.busy = true; p.changed();
   assert.equal(p.button('Commit 1 file').disabled, true);
   assert.match(p.foot(), /An AI is working in this project/);
+  const q = await setup(git({ ahead: 1, busy: true }));
+  await q.show();
+  assert.equal(q.button('Push to example/harbor · feature/a').disabled, true);
 });
 
 // ---- Push, update, pull request ---------------------------------------------------------------------------------
@@ -360,6 +363,12 @@ test('not a repository points to cloning; a problem is said in plain words', asy
   await q.show();
   assert.match(q.text(), /Its \.git is a link\./);
   assert.equal(q.button('Clone from GitHub'), undefined);
+  const merge = await setup(git({ problem: 'A merge is not finished here.', files: [file('a')] }));
+  await merge.show();
+  assert.match(merge.text(), /new/, 'the changes can still be looked at');
+  assert.match(merge.foot(), /A merge is not finished here\./);
+  assert.equal(merge.button('Commit 1 file'), undefined);
+  assert.equal(merge.box.querySelector('.gitBranch').disabled, true);
 });
 
 // ---- The connection and clone ------------------------------------------------------------------------------------------

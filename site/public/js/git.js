@@ -42,9 +42,11 @@ export function branchProblem(name, branches = []) {
 /** Whether the open branch is the repository's default one. Unknown: main and master count as it. */
 export const onDefault = (s) => (s.defaultBranch ? s.branch === s.defaultBranch : ['main', 'master'].includes(s.branch));
 
-/** The one next step for a GitState, with `chosen` files selected for a commit. */
+/** The one next step for a GitState, with `chosen` files selected for a commit. A repository with a problem
+ *  (a merge that is not finished) can be looked at, but nothing is written. */
 export function nextStep(s, chosen) {
-  if (!s?.repository || s.problem) return 'none';
+  if (!s?.repository) return 'none';
+  if (s.problem) return 'blocked';
   if (!s.branch) return 'detached';
   if (chosen) return 'commit';
   if (!s.head) return 'empty';
@@ -66,7 +68,7 @@ export function createJobs(client, timers = globalThis) {
     const timer = timers.setTimeout(wake, ms);
     sleeping.add(wake);
   });
-  async function follow(base, job, watched) {
+  async function follow(base, job, watched, progress) {
     let unseen = 0, misses = 0, now = job;
     while (now.state === 'running') {
       if (watched()) unseen = 0; else unseen++;
@@ -75,6 +77,7 @@ export function createJobs(client, timers = globalThis) {
         const next = await client.api('GET', `${base}/github/jobs/${encodeURIComponent(job.id)}`, undefined, { timeoutMs: 15_000 });
         if (!['running', 'done', 'failed'].includes(next?.state)) throw new Error('No job state.');
         now = next;
+        if (now.state === 'running' && now.message) progress?.(now.message);
         misses = 0;
       } catch (e) {
         if (e.status === 404 || ++misses > 8) return { ...job, state: 'unknown', message: null };

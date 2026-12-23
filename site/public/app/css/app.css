@@ -1456,6 +1456,7 @@ nav .signal svg{width:15px;height:15px}
 }
 @media(max-width:540px){
  #gitOpen .cut{display:none}
+ #gitDialog .changesProblem button{min-height:44px;flex:none}
  :is(.gitPanel,.githubPage,#prompt:has(#cloneRepo)) :is(.primary,.secondary,.plain),#settings:has(.githubPage) .settingsBack{min-height:44px}
  #settings:has(.githubPage) :is(.primary,.secondary){min-height:44px}
  :is(#settings:has(.githubPage),#prompt:has(#cloneRepo)) .dismiss{width:44px;height:44px;top:6px;right:6px}

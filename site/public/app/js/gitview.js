@@ -240,11 +240,12 @@ export default function gitView(ctx) {
     const key = JSON.stringify([s?.repository, s?.problem, s?.branch, repo, s?.ahead, s?.behind, s?.upstream, s?.truncated, s?.files.length]);
     if (key === view.headKey) return;
     view.headKey = key;
-    const ready = !!s?.repository && !s.problem;
+    const ready = !!s?.repository;
     branchButton.hidden = !ready;
+    branchButton.disabled = !!s?.problem;           // the name stays, but no switching while a merge is not finished
     if (ready) {
       fill(branchButton, h('span', { class: 'cut', text: s.branch || 'No branch' }), icon('down', 14));
-      branchButton.title = (s.branch ? 'Branch ' + s.branch : 'No branch is open') + '. Switch or make a branch';
+      branchButton.title = (s.branch ? 'Branch ' + s.branch : 'No branch is open') + (s.problem ? '' : '. Switch or make a branch');
       branchButton.setAttribute('aria-label', branchButton.title);
     }
     fill(notes, h('span', { text: view.project }),
@@ -256,7 +257,7 @@ export default function gitView(ctx) {
 
   function drawBody() {
     const e = entry(view.project), s = e.state;
-    const mode = view.pull ? 'pull' : !s ? (e.error ? 'error' : 'loading') : s.problem ? 'problem' : !s.repository ? 'none' : s.files.length ? 'files' : 'clean';
+    const mode = view.pull ? 'pull' : !s ? (e.error ? 'error' : 'loading') : !s.repository ? (s.problem ? 'problem' : 'none') : s.files.length ? 'files' : 'clean';
     files.hidden = pane.hidden = mode !== 'files';
     panel.hidden = mode === 'files';
     if (mode === 'files') { view.bodyKey = ''; drawFiles(); drawDiff(); return; }
@@ -366,13 +367,13 @@ export default function gitView(ctx) {
 
   function drawFoot() {
     const s = stateOf(), n = chosen().length, act = acting(), step = nextStep(s, view.pull ? 0 : n);
-    if (view.asking && (act || !['push'].includes(step) || view.asking.sha !== s.head.sha || view.asking.branch !== s.branch || view.asking.remote !== s.remote)) view.asking = null;
+    if (view.asking && (act || busy() || step !== 'push' || view.asking.sha !== s.head.sha || view.asking.branch !== s.branch || view.asking.remote !== s.remote)) view.asking = null;
     const made = s && draft(view.project).made.get(s.remote + '\n' + s.branch);
-    const key = JSON.stringify([step, n, act?.label, busy(), view.asking, !!view.pull, view.problem, view.done, ctx.github.state(), made, s && [s.branch, s.remote, s.ahead, s.upstream, s.head?.sha, s.defaultBranch, s.files.length]]);
+    const key = JSON.stringify([step, s?.problem, n, act?.label, busy(), view.asking, !!view.pull, view.problem, view.done, ctx.github.state(), made, s && [s.branch, s.remote, s.ahead, s.upstream, s.head?.sha, s.defaultBranch, s.files.length]]);
     if (key === view.footKey) return;
     view.footKey = key;
     const focused = document.activeElement, had = foot.contains(focused), writes = focused === message;
-    fill(problem, view.problem && [icon('alert', 16), h('span', { text: view.problem.text }), view.problem.connect && btn('Connect GitHub', () => ctx.github.open())]);
+    fill(problem, view.problem && [icon('alert', 16), h('span', { text: view.problem.text }), view.problem.connect && btn(view.problem.connect, () => ctx.github.open())]);
     foot.className = 'changesFoot gitFoot';
     foot.hidden = false;
     view.main = null;
@@ -385,6 +386,7 @@ export default function gitView(ctx) {
 
     if (act) fill(foot, h('p', { id: 'gitWhy', class: 'gitWorking' }, h('span', { text: act.label })));
     else if (step === 'none') { fill(foot); foot.hidden = true; }
+    else if (step === 'blocked') fill(foot, text(h('span', { class: 'changesWarn' }, icon('alert', 14), h('span', { text: s.problem }))));
     else if (view.pull) drawPullFoot(text, main);
     else if (view.asking) {
       const { branch, remote } = view.asking, straight = onDefault(s);
@@ -411,8 +413,8 @@ export default function gitView(ctx) {
     else if (step === 'diverged') fill(foot, text(doneMark(), h('span', { text: 'This branch and GitHub both have new commits. Push yours on a new branch instead.' })), main('New branch', () => openMenu(true), 'primary', busy()));
     else if (step === 'pull') fill(foot, text(doneMark(), h('span', { text: busy() ? why() : `GitHub has ${plural(s.behind, 'newer commit')} on ${s.branch}.` })), main('Update from GitHub', pullIn, 'primary', busy()));
     else if (step === 'push') {
-      fill(foot, text(doneMark(), h('span', { text: offline() ? 'Connect GitHub to push from this tab.' : !s.upstream ? 'This branch isn’t on GitHub yet.' : `${plural(s.ahead, 'commit')} ready to push.` })), s.upstream && update(),
-        offline() ? main('Connect GitHub', () => ctx.github.open()) : main(`Push to ${s.remote} · ${s.branch}`, () => ask({ remote: s.remote, branch: s.branch, sha: s.head.sha })));
+      fill(foot, text(doneMark(), h('span', { text: offline() ? 'Connect GitHub to push from this tab.' : busy() ? why() : !s.upstream ? 'This branch isn’t on GitHub yet.' : `${plural(s.ahead, 'commit')} ready to push.` })), s.upstream && update(),
+        offline() ? main('Connect GitHub', () => ctx.github.open()) : main(`Push to ${s.remote} · ${s.branch}`, () => ask({ remote: s.remote, branch: s.branch, sha: s.head.sha }), 'primary', busy()));
     } else if (step === 'pull-request') {
       const href = made && githubLink(made.url);
       fill(foot, text(doneMark(), made ? !view.done && h('span', { text: `You opened pull request #${made.number}.` }) : h('span', { text: offline() ? 'Connect GitHub to open a pull request.' : `${s.branch} is on GitHub.` })), update(),
@@ -461,7 +463,7 @@ export default function gitView(ctx) {
       : error.code === 'stale' ? 'The project changed since it was read here, so nothing was done. Check it and try again.' : error.message || failed;
     const seen = view?.project === p && tab === room;
     if (seen) {
-      if (error) view.problem = { text, connect: error.code === 'not_connected' };
+      if (error) view.problem = { text, connect: { not_connected: 'Connect GitHub', no_identity: 'Set your name' }[error.code] };
       else view.done = text;
       say(error ? '' : text);
     } else ctx.ui.toast((tab === room ? '' : roomName + ' · ') + p + ': ' + text);
@@ -491,14 +493,14 @@ export default function gitView(ctx) {
   }
   function push() {
     const a = view?.asking;
-    if (!a || acting()) return;
+    if (!a || acting() || busy()) return;
     return write({ kind: 'job', label: `Pushing to ${a.remote} · ${a.branch}…`, path: 'push', body: a, done: () => `Pushed to ${a.remote} · ${a.branch}.`,
       failed: 'Nothing was pushed.', lost: 'It’s unknown whether the push finished. Look on GitHub before you try again.' });
   }
   function pullIn() {
     const s = stateOf();
     if (!view || acting() || busy() || !repoName(s?.remote) || !s.branch) return;
-    return write({ kind: 'job', label: `Updating ${s.branch} from ${s.remote}…`, path: 'pull', body: { remote: s.remote, branch: s.branch }, done: () => `${s.branch} is up to date with GitHub.`,
+    return write({ kind: 'job', label: `Updating ${s.branch} from ${s.remote}…`, path: 'pull', body: { remote: s.remote, branch: s.branch }, done: (x) => x.message || `${s.branch} is up to date with GitHub.`,
       failed: 'Nothing was changed.', lost: 'It’s unknown whether the update finished.' });
   }
 
@@ -565,7 +567,7 @@ export default function gitView(ctx) {
 
   // ---- The branch menu ---------------------------------------------------------------------------------------------------
   function openMenu(fresh = false) {
-    if (!view || acting() || !stateOf()?.repository) return;
+    if (!view || acting() || !stateOf()?.repository || stateOf().problem) return;
     view.menu = true;
     view.newBranch = '';
     view.menuProblem = '';
@@ -582,12 +584,12 @@ export default function gitView(ctx) {
     menu.hidden = true;
     fill(menu);
     branchButton.setAttribute('aria-expanded', 'false');
-    if (back) (branchButton.hidden ? title : branchButton).focus();
+    if (back) (branchButton.hidden || branchButton.disabled ? title : branchButton).focus();
   }
   function drawMenu() {
     const s = stateOf(), off = busy() || !!acting();
     const key = JSON.stringify([s?.branch, s?.branches, s?.defaultBranch, s?.files.length > 0, off, view.menuProblem]);
-    if (!s?.repository) return closeMenu();
+    if (!s?.repository || s.problem) return closeMenu();
     if (key === view.menuKey) return;
     view.menuKey = key;
     const had = menu.contains(document.activeElement);
@@ -637,7 +639,8 @@ export default function gitView(ctx) {
   // The connection may have been made or changed in the settings dialog above this one.
   document.querySelector('#settings')?.addEventListener('close', () => {
     if (!view) return;
-    if (view.problem?.connect && ctx.github.state()?.connected) view.problem = null;
+    const g = ctx.github.state();
+    if (view.problem?.connect === 'Connect GitHub' ? g?.connected : view.problem?.connect && g?.name && g.email) view.problem = null;
     drawFoot();
     setTimeout(holdFocus);
   });
