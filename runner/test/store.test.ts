@@ -138,8 +138,8 @@ test('store: a database from version 13 keeps every row of every table; it has n
   for (const n of tables) assert.equal((db.prepare(`SELECT COUNT(*) AS c FROM ${n}`).get() as any).c > 0, true, `${n} has a row to keep`);
   db.close();
   const s = new Store(file);
-  assert.equal(s.schemaVersion(), 14);
-  assert.equal(dump(s.db), before);
+  assert.equal(s.schemaVersion(), SCHEMA_VERSION);
+  assert.equal(dump(s.db).replaceAll(',"into_id":null,"into_at":null', ''), before);
   assert.deepEqual([s.listTasks('c1'), s.unfinishedTasks(), s.newestTeamGroup('c1')], [[], [], null]);
   s.close();
 });

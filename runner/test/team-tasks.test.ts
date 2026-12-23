@@ -501,6 +501,6 @@ test('conversations without tasks: an empty list, nothing to resume, messages as
   await t.post(c.id, 'hi');
   const s = await t.idle(c.id);
   assert.deepEqual(s.team, { tasks: [], resume: null });
-  assert.deepEqual(Object.keys(s.messages[1] as Message).sort(), ['askedBy', 'assignedBy', 'author', 'changed', 'conversationId', 'createdAt', 'files', 'finishedAt', 'group', 'id', 'member', 'model', 'note', 'part', 'question', 'role', 'status', 'task', 'text', 'thinking', 'tools']);
+  assert.deepEqual(Object.keys(s.messages[1] as Message).sort(), ['askedBy', 'assignedBy', 'author', 'changed', 'conversationId', 'createdAt', 'files', 'finishedAt', 'group', 'id', 'into', 'member', 'model', 'note', 'part', 'question', 'role', 'status', 'task', 'text', 'thinking', 'tools']);
   assert.equal((await t.api('POST', `/conversations/${c.id}/resume`, { group: 'x' })).body.error.code, 'stale');
 }));

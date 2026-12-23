@@ -31,6 +31,10 @@
 //                        <<review|…>> (or review1, review2, review3) for the reviewer, who runs no others.
 //                        Example: {{assign_plan:a@coder!reviewer=Page <<file:a.txt>><<review1|verdict:changes>><<review2|verdict:approved>>;;b@writer<a=Text}}
 //   {{resume|…}}        only in an answer that resumes the work this message began; without any, a resumed lead does {{continue_all}}
+//   {{listen}}          wait until a message of the person has been given to this turn, unless one was read since the last {{listen}} (claude and chatgpt take them, gemini does not).
+//                       What was given is read before the next directive and before the end: "[heard: TEXT]", then its own directives.
+//   {{deaf}}            give back whatever is said from here on
+//   {{mute}}            from here on never say whether a message was read (a program that died)
 //   {{req}}             answer with the TurnRequest's servers, instructions, prompt and writable, as JSON
 //   {{limits}}          emit one limit window
 //   {{flood:N}}         N text deltas of 1,000 characters, as fast as possible
@@ -170,6 +174,11 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
       let wake: (() => void) | null = null;
       const approvals = new Map<string, (allow: boolean) => void>();
       const asks = new Map<string, (a: { text: string; failed: boolean }) => void>();
+      let given: { id: string; text: string; attachments: string[] }[] = [];   // the person's messages, not read yet
+      let deaf = false;
+      let mute = false;
+      let heard: (() => void) | null = null;
+      let listened = false;
       const later: Promise<string>[] = [];   // assignments made without waiting
       const sleep = (ms: number) => new Promise<void>((resolve) => {
         const t = setTimeout(() => { wake = null; resolve(); }, ms);
@@ -201,8 +210,23 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
         };
         let chunk = 4;
         let spoke = false;
-        for (const d of directives) {
-          if (stopped) break;
+        // Reads what was given: said, an echo, and its directives next.
+        const read = () => {
+          if (mute || stopped) return;
+          for (const g of given.splice(0)) {
+            listened = true;
+            emit({ type: 'said', id: g.id });
+            const text = g.text.replace(/^\[User\]: /, '').replace(/\{\{[^}]*\}\}/g, '').trim();
+            emit({ type: 'text', delta: `[heard: ${text}${g.attachments.length ? ` +${g.attachments.length} file` : ''}]` });
+            spoke = true;
+            directives.unshift(...parseDirectives(g.text, id));
+          }
+        };
+        directives = [...directives];
+        for (;;) {
+          read();
+          const d = directives.shift();
+          if (stopped || !d) break;
           switch (d.name) {
             case 'chunk': chunk = Math.max(1, Number(d.arg) || 1); break;
             case 'text':
@@ -215,6 +239,9 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
               break;
             case 'wait': await sleep(Number(d.arg) || 0); break;
             case 'hang': await forever(); break;
+            case 'listen': if (!given.length && !listened) await Promise.race([new Promise<void>((r) => { heard = r; }), forever()]); read(); listened = false; break;
+            case 'deaf': deaf = true; break;
+            case 'mute': mute = true; break;
             case 'tool': {
               const tid = `tool-${++counter}`;
               emit({ type: 'tool', id: tid, kind: 'command', title: d.arg || 'ls', status: 'running' });
@@ -348,12 +375,25 @@ export function createFakeAdapter(id: ProviderId, opts: FakeOptions = {}): FakeA
 
       const done = script()
         .catch((err: Error): TurnEnd => ({ status: 'failed', message: String(err?.message ?? err) }))
-        .then((end) => { adapter.running--; return end; });
+        .then((end) => {
+          adapter.running--;
+          if (!mute) for (const g of given) emit({ type: 'unsaid', id: g.id });
+          given = [];
+          deaf = true;
+          return end;
+        });
       return {
         respond(approvalId: string, allow: boolean) {
           const r = approvals.get(approvalId);
           if (r) { approvals.delete(approvalId); r(allow); }
         },
+        ...(id === 'gemini' ? {} : {
+          say(mid: string, text: string, attachments: string[]) {
+            if (deaf || stopped) { emit({ type: 'unsaid', id: mid }); return; }
+            given.push({ id: mid, text, attachments });
+            heard?.();
+          },
+        }),
         setBypass(on: boolean) { bypass = on; },
         answer(askId: string, text: string, failed = false) {
           const r = asks.get(askId);
