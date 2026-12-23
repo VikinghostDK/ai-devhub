@@ -386,3 +386,53 @@ test('the runner\'s own team tools need no approval; the same names from another
     assert.deepEqual([other.r.approvals().length, other.answer.action], [1, 'decline'], tool_name);
   }
 });
+
+// ---- the person writes while ChatGPT works: turn/steer (shapes measured on 0.180.0) ------------------------------
+const said = (r: ReturnType<typeof start>) => r.events.filter(x => x.type === 'said' || x.type === 'unsaid').map((x: any) => `${x.type} ${x.id}`);
+const when = async (f: () => unknown) => { for (let i = 0; i < 500 && !f(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(f()); };
+const agent = (id: string) => ({ item: { type: 'agentMessage', id, text: '' } });
+const steerOk = [{ dir: '>', m: { id: 4, method: 'turn/steer' } }, { dir: '<', m: { id: 4, result: { turnId: U } } }];
+
+test('said while ChatGPT writes: given when that text is complete, shown where it was read', async () => {
+  const e = env();
+  const s = e.scenario([...head(), note('item/started', agent('m1')), delta('One.'), { dir: 'sleep', ms: 300 }, delta(' More.'), note('item/completed', agent('m1')), ...steerOk,
+    note('item/started', { item: { type: 'userMessage', id: 'u9', clientId: 'w1', content: [] } }), delta('Two.', 'm2'), completed()]);
+  const r = start(createCodexAdapter(e.deps('fake-rpc.ts', s)), request(e.cwd));
+  await when(() => r.text() === 'One.');
+  r.handle.say!('w1', '[User]: also this', [path.join(e.cwd, 'a.txt'), path.join(e.cwd, 'b.png')]);
+  await new Promise(x => setTimeout(x, 100));
+  assert.equal(e.clientLog().filter(m => m.method === 'turn/steer').length, 0, 'it would cut the sentence off');
+  assert.deepEqual(await timeout(r.handle.done), { status: 'completed' });
+  assert.deepEqual(r.events.filter(x => ['text', 'said'].includes(x.type)).map((x: any) => x.delta ?? x.id), ['One.', ' More.', 'w1', '\n\n', 'Two.']);
+  assert.deepEqual(e.clientLog().find(m => m.method === 'turn/steer').params, { threadId: T, expectedTurnId: U, clientUserMessageId: 'w1',
+    input: [{ type: 'text', text: `[User]: also this\n\nAttached files: ${path.join(e.cwd, 'a.txt')}`, text_elements: [] }, { type: 'localImage', path: path.join(e.cwd, 'b.png') }] });
+});
+
+test('refused, too late, or interrupted before it was read: ChatGPT gives the message back', async () => {
+  const asked = { dir: '>', m: { id: 4, method: 'turn/steer' } };
+  const refusal = { dir: '<', m: { id: 4, error: { code: -32600, message: 'no active turn to steer' } } };
+  const cases: [string, unknown[]][] = [
+    ['refused', [asked, completed(), refusal]],
+    ['interrupted', [...steerOk, { dir: '>', m: { id: 5, method: 'turn/interrupt' } }, { dir: '<', m: { id: 5, result: {} } }, completed('interrupted')]],
+    ['late', [note('item/started', agent('m1')), delta('One.'), { dir: 'sleep', ms: 300 }, note('item/completed', agent('m1')), completed(), asked, refusal]],   // asked or not: either is right
+  ];
+  for (const [name, steps] of cases) {
+    const e = env();
+    const r = start(createCodexAdapter(e.deps('fake-rpc.ts', e.scenario([...head(), ...steps]))), request(e.cwd));
+    if (name === 'late') await when(() => r.text() === 'One.');
+    r.handle.say!('w1', '[User]: also this', []);
+    if (name === 'interrupted') { await when(() => e.clientLog().some(m => m.method === 'turn/steer')); r.handle.stop(); }
+    assert.equal((await timeout(r.handle.done)).status, name === 'interrupted' ? 'stopped' : 'completed', name);
+    assert.deepEqual(said(r), ['unsaid w1'], name);
+  }
+});
+
+test('accepted, and the turn ends without it: ChatGPT leaves it uncertain', async () => {
+  for (const last of [completed(), { dir: 'exit', code: 1 }]) {
+    const e = env();
+    const r = start(createCodexAdapter(e.deps('fake-rpc.ts', e.scenario([...head(), ...steerOk, last]))), request(e.cwd));
+    r.handle.say!('w1', '[User]: also this', []);
+    await timeout(r.handle.done);
+    assert.deepEqual(said(r), []);
+  }
+});

@@ -209,6 +209,36 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
     const imagesBefore = listImages(req.cwd);
     let colleagues: Colleagues | null = null;
     let lastModel = ''; let lastPolicy: unknown = null;
+    // The person's messages while this turn runs: turn/steer. Measured on 0.180.0: codex drops the text it is writing
+    // when it is steered, so a message waits for the end of that text; the message shows as an item with our id once the
+    // AI has it; a turn that is over refuses it; an interrupt forgets one that was accepted and not read.
+    const toSay: { id: string; input: any[] }[] = [];
+    const unread = new Set<string>();
+    const asking = new Set<Promise<void>>();
+    let turnOpen = false;
+    let writing: string | null = null;
+    const giveBack = (id: string) => { unread.delete(id); core.emit({ type: 'unsaid', id }); };
+    const inputOf = (text: string, attachments: string[]): any[] => {
+      const others = attachments.filter(a => !IMAGE_MIME.test(a));
+      return [{ type: 'text', text: others.length ? `${text}\n\nAttached files: ${others.join(', ')}` : text, text_elements: [] },
+        ...attachments.filter(a => IMAGE_MIME.test(a)).map(path => ({ type: 'localImage', path }))];
+    };
+    const steer = () => {
+      if (!turnOpen || writing || core.stopped || core.ended) return;
+      for (const m of toSay.splice(0)) {
+        unread.add(m.id);
+        const p: Promise<void> = rpc!.request('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId: m.id, input: m.input }, 10000)
+          .then(() => {}, e => { if (e instanceof RpcError && ![-32098, -32099].includes(e.code)) giveBack(m.id); }) // no answer at all: it stays uncertain
+          .finally(() => asking.delete(p));
+        asking.add(p);
+      }
+    };
+    handle.say = (id, text, attachments) => {
+      if (core.ended || core.stopped) { giveBack(id); return; }
+      toSay.push({ id, input: inputOf(text, attachments) });
+      steer();
+    };
+    core.done.then(() => { for (const m of toSay) emit({ type: 'unsaid', id: m.id }); });
     const finish = (e: TurnEnd) => {
       if (core.ended) return;
       // Images: the item's savedPath, then anything new in generated_images/<thread>, then the folder.
@@ -252,7 +282,11 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
           core.emit({ type: 'thinking', delta: '\n\n' });
           return;
         case 'item/started':
-          if (isObj(params.item)) { items.set(params.item.id, params.item); tool(params.item, 'running'); }
+          if (!isObj(params.item)) return;
+          items.set(params.item.id, params.item);
+          tool(params.item, 'running');
+          if (params.item.type === 'agentMessage') writing = params.item.id;
+          if (params.item.type === 'userMessage' && unread.delete(params.item.clientId)) core.emit({ type: 'said', id: params.item.clientId });
           return;
         case 'item/commandExecution/outputDelta': {
           let b = outputs.get(params.itemId);
@@ -263,6 +297,7 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
         case 'item/completed': {
           const item = params.item;
           if (!isObj(item)) return;
+          if (item.id === writing) { writing = null; setImmediate(steer); }
           // Async notices can arrive as a complete item without any text deltas.
           if (item.type === 'agentMessage' && item.delivery === 'async') {
             if (!item.id || delivered.has(item.id)) return;
@@ -318,23 +353,27 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
         case 'turn/completed': {
           const t = params.turn;
           if (!isObj(t) || (turnId && t.id !== turnId)) return;
+          turnOpen = false;
+          writing = null;
           if (t.status === 'completed') {
             // The AI stopped waiting for a colleague (codex lets it answer while a call runs; a small model gives up
             // after some minutes): wait for the answer here, then hand it over in a follow-up message of this turn.
-            const later = colleagues?.undelivered();
-            if (later && !core.stopped) {
+            const later = Promise.all([...asking]).then(() => colleagues?.undelivered() ?? null);
+            if (!core.stopped) {
               later.then(async text => {
                 if (!text || core.stopped || core.ended) { finish(core.stopped ? { status: 'stopped' } : { status: 'completed' }); return; }
                 try {
                   const t2 = await rpc!.request('turn/start', { threadId, input: [{ type: 'text', text: `Your colleague's answer has arrived.\n\n${text}`, text_elements: [] }], model: lastModel, approvalPolicy: 'untrusted', sandboxPolicy: lastPolicy }, 60000);
                   turnId = t2?.turn?.id ?? turnId;
+                  turnOpen = true;
+                  steer();
                 } catch (e) { finish({ status: 'failed', message: `ChatGPT: ${(e as Error).message}`.slice(0, 1000) }); }
               });
               return;
             }
             finish({ status: 'completed' });
           }
-          else if (t.status === 'interrupted') finish(core.stopped ? { status: 'stopped' } : { status: 'failed', message: 'ChatGPT ended the turn early' });
+          else if (t.status === 'interrupted') { for (const id of [...unread]) giveBack(id); finish(core.stopped ? { status: 'stopped' } : { status: 'failed', message: 'ChatGPT ended the turn early' }); }
           else {
             const err = t.error ?? pendingError;
             finish(codexErrorEnd(err, lastLimits) ?? { status: 'failed', message: String(err?.message ?? 'ChatGPT failed').slice(0, 1000) });
@@ -456,11 +495,7 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
         core.emit({ type: 'session', nativeSessionId: threadId });
         core.emit({ type: 'model', model: typeof answered === 'string' && answered ? answered : pick.exact ?? pick.model, note: pick.note });
         if (core.stopped) { finish({ status: 'stopped' }); return; }
-        const input: any[] = [];
-        const others: string[] = [];
-        for (const a of req.attachments) (IMAGE_MIME.test(a) ? input.push({ type: 'localImage', path: a }) : others.push(a));
-        const text = others.length ? `${req.prompt}\n\nAttached files: ${others.join(', ')}` : req.prompt;
-        input.unshift({ type: 'text', text, text_elements: [] });
+        const input = inputOf(req.prompt, req.attachments);
         // "/name" of an enabled skill: codex's own skill input, pointing at the SKILL.md it can see.
         const call = skillCall(req.prompt, req.skillsDir);
         if (call) input.push({ type: 'skill', name: call.name, path: deps.boxed ? path.posix.join(deps.home, '.agents', 'skills', call.name, 'SKILL.md') : path.join(req.skillsDir!, call.name, 'SKILL.md') });
@@ -470,6 +505,8 @@ export function createCodexAdapter(deps: AdapterDeps): Adapter {
         lastModel = pick.model; lastPolicy = sandboxPolicy;
         const t = await rpc.request('turn/start', { threadId, input, model: pick.model, ...(req.effort ? { effort: req.effort } : {}), summary: 'concise', approvalPolicy: 'untrusted', sandboxPolicy }, 60000);
         if (!turnId && t?.turn?.id) turnId = t.turn.id;
+        turnOpen = !!turnId;
+        steer();
         if (core.stopped && turnId) rpc.request('turn/interrupt', { threadId, turnId }, STOP_GRACE_MS).catch(() => {});
       } catch (e) {
         if (core.ended) return;

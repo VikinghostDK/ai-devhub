@@ -343,3 +343,73 @@ test('decided by what is on disk; patterns that leave the folder ask', () => {
   assert.equal(claudePolicy({ toolName: 'Grep', input: { pattern: 'x', path: 'cfg' }, toolUseId: null }, cwd, true), 'ask');
   assert.equal(claudePolicy({ toolName: 'Write', input: { file_path: path.join(cwd, 'new', 'deep', 'f.txt') }, toolUseId: null }, cwd, true), 'allow', 'new folders inside are fine');
 });
+
+// ---- the person writes while Claude works (shapes measured on 2.1.357) ----------------------------------------
+const said = (r: ReturnType<typeof start>) => r.events.filter(x => x.type === 'said' || x.type === 'unsaid').map((x: any) => `${x.type} ${x.id}`);
+const lines = (e: Env) => e.clientLog().filter(m => m.type === 'user');
+const when = async (f: () => unknown) => { for (let i = 0; i < 500 && !f(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(f()); };
+
+test('said while a tool runs: read with its result, in the same round', async () => {
+  const e = env();
+  const s = e.scenario([{ dir: '>', type: 'user' }, init, start_('msg_1'), delta('One.'), { dir: '>', type: 'user' }, start_('msg_2'), delta('Two.'), result()]);
+  const r = start(adapter(e, s), request(e.cwd));
+  await when(() => r.text() === 'One.');
+  r.handle.say!('w1', '[User]: also this', []);
+  assert.deepEqual(await timeout(r.handle.done), { status: 'completed' });
+  assert.deepEqual(r.events.filter(x => ['text', 'said'].includes(x.type)).map((x: any) => x.delta ?? x.id), ['One.', 'w1', '\n\n', 'Two.']);
+  assert.ok(argvOf(e).includes('--replay-user-messages'));
+  assert.deepEqual(lines(e)[1].message.content, [{ type: 'text', text: '[User]: also this' }]);
+});
+
+test('said when Claude is through with its text: the turn goes on until the second result', async () => {
+  const e = env();
+  const s = e.scenario([{ dir: '>', type: 'user' }, init, start_('msg_1'), delta('One.'), { dir: 'sleep', ms: 300 }, result(), { dir: 'sleep', ms: 100 }, { dir: '>', type: 'user' }, start_('msg_2'), delta('Two.'), result()]);
+  const r = start(adapter(e, s), request(e.cwd));
+  await when(() => r.text() === 'One.');
+  r.handle.say!('w1', '[User]: also this', []);
+  assert.deepEqual(await timeout(r.handle.done), { status: 'completed' });
+  assert.equal(r.text(), 'One.\n\nTwo.');
+  assert.deepEqual(said(r), ['said w1']);
+});
+
+test('Stop and a failure take back what was not read: Claude would go on with it by itself', async () => {
+  for (const how of ['stop', 'fail', 'fail at once']) {
+    const e = env();
+    const s = e.scenario([{ dir: '>', type: 'user' }, init, start_('msg_1'), delta('One.'), ...(how === 'stop' ? [{ dir: '>', type: 'control_request' }] : [{ dir: 'sleep', ms: 300 }]),
+      result({ subtype: 'error_during_execution', is_error: true }), ...(how === 'fail' ? [{ dir: 'sleep', ms: 200 }] : []), { dir: '>', type: 'user' }, start_('msg_2'), delta('Not wanted.'), result()]);
+    const r = start(adapter(e, s), request(e.cwd));
+    await when(() => r.text() === 'One.');
+    r.handle.say!('w1', '[User]: also this', []);
+    if (how === 'stop') { await when(() => lines(e).length === 2); r.handle.stop(); }
+    assert.equal((await timeout(r.handle.done)).status, how === 'stop' ? 'stopped' : 'failed');
+    assert.deepEqual(said(r), how === 'fail at once' ? [] : ['unsaid w1'], how); // begun before it could be taken back: uncertain
+    assert.equal(r.text(), 'One.');
+    r.handle.say!('w2', '[User]: too late', []);
+    assert.equal(lines(e).length, 2);
+  }
+});
+
+test('said before Claude has started: sent after the first line; a turn stopped before that gives it back', async () => {
+  const e = env();
+  const s = e.scenario([{ dir: '>', type: 'user' }, init, { dir: '>', type: 'user' }, start_('msg_1'), delta('Both.'), result()]);
+  const r = start(adapter(e, s), request(e.cwd));
+  r.handle.say!('w1', '[User]: also this', []);
+  assert.equal((await timeout(r.handle.done)).status, 'completed');
+  assert.deepEqual(said(r), ['said w1']);
+  assert.match(lines(e)[0].message.content[0].text, /hello/);
+  const r2 = start(adapter(e, s), request(e.cwd));
+  r2.handle.say!('w2', '[User]: x', []);
+  r2.handle.stop();
+  assert.equal((await timeout(r2.handle.done)).status, 'stopped');
+  assert.deepEqual(said(r2), ['unsaid w2']);
+});
+
+test('Claude dies with a message in hand: neither said nor given back', async () => {
+  const e = env();
+  const s = e.scenario([{ dir: '>', type: 'user' }, init, start_('msg_1'), delta('One.'), { dir: 'sleep', ms: 300 }, { dir: 'exit', code: 1 }]);
+  const r = start(adapter(e, s), request(e.cwd));
+  await when(() => r.text() === 'One.');
+  r.handle.say!('w1', '[User]: also this', []);
+  assert.equal((await timeout(r.handle.done)).status, 'failed');
+  assert.deepEqual(said(r), []);
+});

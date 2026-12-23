@@ -1,7 +1,9 @@
 // A fake `claude -p --input-format stream-json --output-format stream-json`.
 //   node fake-claude.ts <scenario.ndjson> <log.ndjson> [claude's own arguments...]
 // Steps:  {"dir":">","type":"user"}       wait for a stdin line of that type (control_request for stop)
+//                                            a user line with a uuid is repeated when it is read (--replay-user-messages)
 //         {"dir":"<","m":{...}}           print it
+// cancel_async_message is answered by itself: cancelled when the line was not read yet.
 //         {"dir":"gate","tool_name","input","tool_use_id"}  ask the real gate-mcp server named in --mcp-config
 //         err / raw / rawpart / sleep / exit / hang as in fake-rpc.ts
 // The log gets {"argv":[...]}, every stdin line, and {"gate":<the answer text>}.
@@ -17,7 +19,14 @@ log({ argv: args });
 const queue: any[] = [];
 let wake: (() => void) | null = null;
 let closed = false;
-readline.createInterface({ input: process.stdin }).on('line', l => { let m: any; try { m = JSON.parse(l); } catch { return; } log(m); queue.push(m); wake?.(); }).on('close', () => { closed = true; wake?.(); });
+readline.createInterface({ input: process.stdin }).on('line', l => { let m: any; try { m = JSON.parse(l); } catch { return; } log(m);
+  if (m.request?.subtype === 'cancel_async_message') {
+    const i = queue.findIndex(q => q.uuid === m.request.message_uuid);
+    if (i >= 0) queue.splice(i, 1);
+    process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { cancelled: i >= 0, message_uuid: m.request.message_uuid } } }) + '\n');
+    return;
+  }
+  queue.push(m); wake?.(); }).on('close', () => { closed = true; wake?.(); });
 const next = async () => { while (!queue.length) { if (closed) process.exit(0); await new Promise<void>(r => { wake = r; }); wake = null; } return queue.shift(); };
 
 // Read at start, as claude does: the runner empties the file once claude says it has started.
@@ -37,7 +46,18 @@ function startGate() {
 
 for (const s of steps) {
   switch (s.dir) {
-    case '>': for (;;) { const m = await next(); if (!s.type || m.type === s.type) break; } break;
+    case '>': for (;;) {
+      if (s.type === 'control_request') { // user lines stay unread
+        const i = queue.findIndex(q => q.type === s.type);
+        if (i >= 0) { queue.splice(i, 1); break; }
+        if (closed) process.exit(0);
+        await new Promise<void>(r => { wake = r; }); wake = null;
+        continue;
+      }
+      const m = await next();
+      if (m.type === 'user' && m.uuid) process.stdout.write(JSON.stringify({ type: 'user', uuid: m.uuid, message: m.message, isReplay: true }) + '\n');
+      if (!s.type || m.type === s.type) break;
+    } break;
     case '<': process.stdout.write(JSON.stringify(s.m) + '\n'); break;
     case 'gate': {
       if (!gate) {

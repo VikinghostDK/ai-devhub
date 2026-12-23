@@ -4,7 +4,7 @@
 // Approvals go through --permission-prompt-tool to gate-mcp.ts, which asks the runner over a socket.
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Adapter, LimitWindow, ModelInfo, ProviderStatus, ToolKind, TurnEnd, TurnEvent, TurnHandle, TurnRequest, McpServer } from '../contract.ts';
 import type { SandboxOptions, Bind } from '../sandbox.ts';
@@ -187,6 +187,9 @@ export function mcpConfig(servers: McpServer[], gate: { command: string; script:
   return JSON.stringify({ mcpServers: all });
 }
 
+const TAKE_BACK_MS = 500;    // after an end with an unread line: time to take it back, not to answer it
+const QUIET_MS = 30_000;     // how soon another round must begin after a result, when a line was not read yet
+
 export function createClaudeAdapter(deps: AdapterDeps): Adapter {
   let lastLimits: LimitWindow[] = [];
   const configDir = () => stateFolder(deps, '.claude');
@@ -283,12 +286,46 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
     else sock = path.join(dir, 'gate.sock');
 
     let colleagues: Colleagues | null = null;
+    // Lines written after the first one. Claude repeats a line when it has read it (--replay-user-messages): at the next
+    // tool result, or, when it was through, at the start of another round with its own result. So a completed result ends
+    // the turn only when nothing is unread. Measured on 2.1.357: after an interrupt or an error it goes on with unread
+    // lines by itself, so they are taken back first; it confirms each one.
+    const unread = new Map<string, string | null>();      // a line's uuid -> the message's id, null for our own
+    let early: { id: string; content: any[] }[] | null = []; // said before the first line went out
+    let answering = true;
+    let collecting = false;
+    let quiet: NodeJS.Timeout | undefined;
+    const send = (m: object) => { try { child?.stdin?.write(JSON.stringify(m) + '\n'); } catch { /* gone */ } };
+    const addLine = (content: any, id: string | null) => {
+      const uuid = randomUUID();
+      unread.set(uuid, id);
+      answering = true;
+      send({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null });
+    };
+    const takeBack = () => { for (const uuid of unread.keys()) send({ type: 'control_request', request_id: `back-${uuid}`, request: { subtype: 'cancel_async_message', message_uuid: uuid } }); };
+    const contentOf = (text: string, attachments: string[]): any[] => {
+      const images: any[] = [];
+      const others: string[] = [];
+      for (const a of attachments) {
+        if (IMAGE.test(a)) { const img = (deps.openImage ?? openImageChecked)(a, req.cwd); if (img) { images.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.bytes.toString('base64') } }); continue; } }
+        others.push(a);
+      }
+      return [{ type: 'text', text: others.length ? `${text}\n\nAttached files: ${others.join(', ')}` : text }, ...images];
+    };
+    handle.say = (id, text, attachments) => {
+      if (core.ended || core.stopped || child?.stdin?.destroyed) { core.emit({ type: 'unsaid', id }); return; }
+      const content = contentOf(text, attachments);
+      if (early) early.push({ id, content }); else addLine(content, id);
+    };
+    core.done.then(() => { clearTimeout(quiet); for (const m of early ?? []) emit({ type: 'unsaid', id: m.id }); });
+
     const finish = (e: TurnEnd) => {
       if (core.ended) return;
+      takeBack();
       try { const take = imageCollector(req.cwd, path.join(turnDir(deps, req.turnId), 'images')); for (const p of changedImages(imagesBefore, listImages(req.cwd))) { const got = take(p); if (got) core.emit({ type: 'image', path: got }); } } catch { /* bonus */ }
       core.end(e);
       gate?.close();
-      core.close(STOP_GRACE_MS); // stdin closed: claude exits by itself once the session is saved
+      core.close(unread.size ? TAKE_BACK_MS : STOP_GRACE_MS); // stdin closed: claude exits by itself once the session is saved
     };
 
     const onAsk = async (a: GateAsk): Promise<GateAnswer> => {
@@ -305,6 +342,8 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
     const handleLine = (line: string) => {
       const m = parseJson(line);
       if (!isObj(m)) return;
+      clearTimeout(quiet);
+      if (core.ended && m.type !== 'control_response') return; // a round it began by itself after the end
       if (!sessionSent && typeof m.session_id === 'string' && m.session_id) { sessionSent = true; core.emit({ type: 'session', nativeSessionId: m.session_id }); }
       if (m.type === 'system' && m.subtype === 'init') { sayModel(m.model); forgetConfig?.(); }
       if (m.type === 'assistant' && isObj(m.message)) sayModel(m.message.model);
@@ -345,7 +384,21 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
           }
           return;
         }
+        case 'control_response': {
+          const back = isObj(m.response) && isObj(m.response.response) ? m.response.response : null;
+          if (back?.cancelled !== true || typeof back.message_uuid !== 'string') return;
+          const id = unread.get(back.message_uuid);
+          unread.delete(back.message_uuid);
+          if (id) core.emit({ type: 'unsaid', id });
+          return;
+        }
         case 'user': {
+          if (m.isReplay === true && typeof m.uuid === 'string') {
+            const id = unread.get(m.uuid);
+            unread.delete(m.uuid);
+            if (id) core.emit({ type: 'said', id });
+            return;
+          }
           const content = isObj(m.message) && Array.isArray(m.message.content) ? m.message.content : [];
           for (const b of content) {
             if (!isObj(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
@@ -373,14 +426,20 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
           const end: TurnEnd = core.stopped ? { status: 'stopped' } : claudeEnd(m, assistantError, rejected);
           // Results the lead did not wait for (assign with wait: false, or a long wait it gave up on) come back as a
           // follow-up message in the same session before the turn ends.
-          if (end.status === 'completed' && colleagues) {
-            colleagues.undelivered().then(text => {
-              if (!text || core.stopped || core.ended || !child?.stdin || child.stdin.destroyed) { finish(core.stopped ? { status: 'stopped' } : end); return; }
-              try { child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: `Results have arrived.\n\n${text}` }, parent_tool_use_id: null }) + '\n'); } catch { finish(end); }
-            });
+          if (end.status !== 'completed') { finish(end); return; }
+          if (unread.size) { // another round follows with what it has not read yet; it starts at once
+            quiet = setTimeout(() => finish(end), QUIET_MS);
             return;
           }
-          finish(end);
+          answering = false;
+          if (collecting) return;
+          collecting = true;
+          (colleagues?.undelivered() ?? Promise.resolve(null)).then(text => {
+            collecting = false;
+            if (core.stopped || !child?.stdin || child.stdin.destroyed) { finish(core.stopped ? { status: 'stopped' } : end); return; }
+            if (text) addLine(`Results have arrived.\n\n${text}`, null);
+            else if (!answering) finish(end); // else the person wrote meanwhile: another result follows
+          });
           return;
         }
         default: return; // system/init, status, api_retry, control responses, anything new
@@ -390,6 +449,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
     core.onStop(() => {
       const c = child;
       if (c?.stdin && !c.stdin.destroyed) {
+        takeBack();
         try { c.stdin.write(JSON.stringify({ type: 'control_request', request_id: `stop-${randomBytes(4).toString('hex')}`, request: { subtype: 'interrupt' } }) + '\n'); } catch { /* gone */ }
       } else { core.end({ status: 'stopped' }); core.kill(); }
       setTimeout(() => { if (!core.ended) finish({ status: 'stopped' }); else core.kill(); }, STOP_GRACE_MS).unref();
@@ -426,7 +486,7 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
       fs.writeFileSync(mcpFile, mcpConfig(turnMcp.servers, gateCfg), { mode: 0o600 });
       forgetConfig = () => { try { fs.writeFileSync(mcpFile, '{"mcpServers":{}}'); fs.rmSync(mcpFile, { force: true }); } catch { /* gone */ } };
       core.done.then(() => forgetConfig?.());
-      const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
         '--model', pick.model,
         ...(req.effort && (!known || known.efforts.includes(req.effort)) ? ['--effort', req.effort] : []),
         // the configuration (URLs, headers, tokens) goes in a file, never on the command line, which every
@@ -449,18 +509,12 @@ export function createClaudeAdapter(deps: AdapterDeps): Adapter {
       core.attach(child);
       child.on('exit', () => gate?.close());
       lineReader(child.stdout!, handleLine);
-      const content: any[] = [];
-      const others: string[] = [];
-      for (const a of req.attachments) {
-        if (IMAGE.test(a)) { const img = (deps.openImage ?? openImageChecked)(a, req.cwd); if (img) { content.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.bytes.toString('base64') } }); continue; } }
-        others.push(a);
-      }
       // "/name" of an enabled skill becomes Claude's own skill call; any other leading slash stays text.
       const call = skillCall(req.prompt, req.skillsDir);
       const body = call ? slashText(call) : plainText(req.prompt);
-      content.unshift({ type: 'text', text: others.length ? `${body}\n\nAttached files: ${others.join(', ')}` : body });
-      try { child.stdin!.write(JSON.stringify({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }) + '\n'); }
-      catch { /* exit handling reports it */ }
+      send({ type: 'user', message: { role: 'user', content: contentOf(body, req.attachments) }, parent_tool_use_id: null });
+      for (const m of early ?? []) addLine(m.content, m.id);
+      early = null;
     })();
 
     core.done.then(() => gate?.close());
