@@ -112,6 +112,8 @@ export type TurnEvent =
   | { type: 'image'; path: string }                                               // absolute path of a finished image
   | { type: 'limits'; limits: LimitWindow[] }
   | { type: 'usage'; inputTokens: number; outputTokens: number; contextUsed: number | null; contextSize: number | null }
+  | { type: 'said'; id: string }                                                  // a message given with say() was read, here in the answer
+  | { type: 'unsaid'; id: string }                                                // it was not read and will not be: the engine has it back
   | { type: 'model'; model: string; note: string | null };                       // the exact model that answers; note set when a retired model was replaced
 
 export type TurnEnd =
@@ -126,6 +128,9 @@ export interface TurnHandle {
   respond(approvalId: string, allow: boolean): void;
   answer(askId: string, text: string, failed?: boolean): void;   // the colleague's answer to an 'ask' event, a member's result to an 'assign' event, or why there is none
   stop(): void;
+  // The person's own message for the turn that is running. Every one is answered with 'said' or 'unsaid'; one that got
+  // neither when the turn ends may or may not have been read. The turn does not complete while one is still to be read.
+  say?(id: string, text: string, attachments: string[]): void;
   setBypass(on: boolean): void;     // counts from the next question; the engine calls it BEFORE it publishes the change
   done: Promise<TurnEnd>;           // never rejects; settles only after the process has exited
 }
@@ -184,10 +189,17 @@ export interface Message {
   task: string | null; assignedBy: string | null;        // part 'work' only: the task, and the member id that assigned it
   changed: string[] | null;                              // part 'work' of a writing member: the files it changed (paths in its folder;
                                                          // "<path> (removed)" for one it removed); null otherwise
+  into: { messageId: string; at: number } | null;        // the person's message read while that answer was being written: where in its text
   text: string; thinking: string; tools: ToolRun[]; files: FileRef[];
   status: 'queued' | 'running' | 'done' | 'stopped' | 'limit' | 'signed_out' | 'failed' | 'interrupted';
   note: string | null;              // why it ended, in plain words, when status is not done
   createdAt: number; finishedAt: number | null;
+}
+// A message written while an answer ran. waiting: it goes by itself; handed: an AI has it and has not read it yet;
+// held: not sent, and never sent by itself. note: what happens with it, or why it was not sent, in plain words.
+export interface WaitingMessage {
+  id: string; text: string; files: FileRef[]; image: 'chatgpt' | 'gemini' | null;
+  state: 'waiting' | 'handed' | 'held'; note: string; createdAt: number;
 }
 // Team mode: a task the lead handed out. It outlives the answer it was made in: what is not done can be resumed.
 export type TaskState = 'waiting' | 'queued' | 'running' | 'reviewing' | 'done' | 'failed' | 'limit' | 'signed_out' | 'stopped' | 'interrupted' | 'blocked';
@@ -255,7 +267,7 @@ export interface GitState {
 }
 export interface GitDiff { file: GitFile; before: string | null; after: string | null }   // null: not there on that side, binary or too large
 // GET /conversations/:id. Load this, then open the stream with ?after=<cursor>.
-export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number; team: { tasks: TeamTask[]; resume: TeamResume | null } }
+export interface Snapshot { conversation: Conversation; messages: Message[]; approvals: Approval[]; cursor: number; team: { tasks: TeamTask[]; resume: TeamResume | null }; waiting: WaitingMessage[] }
 
 // Stream: SSE, "id: <seq>", "event: <name>", "data: <json>", plus ": keepalive" every 15 s.
 export type StreamEvent =
@@ -268,6 +280,7 @@ export type StreamEvent =
   | { event: 'conversation'; data: Conversation }
   | { event: 'task'; data: TeamTask }                                             // on every change; replaces the task with the same id
   | { event: 'resume'; data: { resume: TeamResume | null } }                      // when it changes
+  | { event: 'waiting'; data: { waiting: WaitingMessage[] } }                     // the whole list, on every change
   | { event: 'limits'; data: { provider: ProviderId; limits: LimitWindow[] } };
 
 /* HTTP API, on a unix socket per category. JSON in and out; errors are {error:{code,message}} with a 4xx/5xx status.
@@ -290,7 +303,11 @@ export type StreamEvent =
                                       servers: 409 busy while a turn runs (stop it first). Bypass together with servers needs confirm: {bypass: true, servers: string[]}
                                       naming exactly servers + via as they really are, the running turn's included; else 428 {servers: string[]}. The runner checks this itself
    DELETE /conversations/:id           204; refused with 409 while busy
-   POST   /conversations/:id/messages  {text, files?: string[], image?: 'chatgpt'|'gemini'} -> 202 {message}; 409 while busy
+   POST   /conversations/:id/messages  {text, files?: string[], image?: 'chatgpt'|'gemini', when?: 'break'|'now'} -> 202 {message}; 409 while busy
+                                      without when. While busy, break: 202 {waiting: WaitingMessage}, read at the next break of the answer or sent
+                                      after it; now: the same, but the answer is stopped and this one goes first. At most 10 wait (409 too_many)
+   DELETE /conversations/:id/waiting/:wid   200 {waiting: WaitingMessage}, as it was: its files can be sent again. 409 handed once an AI has it
+   POST   /conversations/:id/waiting/:wid/send   202 {}: sends it now; a running answer is stopped first
    POST   /conversations/:id/stop      202
    POST   /conversations/:id/resume    {group, members?: {taskId: memberId}} -> 202 Message: the lead's new answer in the same group, with fresh limits.
                                       members hands open tasks to someone else first. 409 busy | stale | cannot_resume (the message says why); 400 bad_member

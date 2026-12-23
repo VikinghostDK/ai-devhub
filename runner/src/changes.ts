@@ -160,6 +160,19 @@ export class Changes {
     }
   }
 
+  // An attachment that came into the folder while the answer ran is not the answer's change. Never throws.
+  placed(p: PendingReview, name: string): void {
+    if (!p.before) return;
+    let root: Dir | null = null;
+    try {
+      root = this.openRoot(p.key);
+      const st = lstatSync(`${root.path}/${name}`);
+      const entry = isSecretName(name, false) ? null : this.read(root, name, this.limits.fileBytes) ?? { state: stateOf(st), text: null, hash: null };
+      if (!entry || (entry.text !== null && PRIVATE_KEY.test(entry.text))) p.before.hidden.set(name, { sig: sigOf(st), quiet: false });
+      else p.before.entries.set(name, entry);
+    } catch (err) { console.error(`an attachment could not be read for a review: ${errCode(err)}`); } finally { if (root) this.files.close(root); }
+  }
+
   // Never throws. Nothing changed and nothing remote: no review.
   complete(p: PendingReview, o: { conversationId: string; messageId: string; member: string | null; remote: boolean }): void {
     try {

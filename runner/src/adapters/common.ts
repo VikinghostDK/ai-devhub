@@ -187,6 +187,7 @@ export function turnCore(emitOut: (e: TurnEvent) => void, fallback: (code: numbe
   const core: TurnCore = {
     emit(e) {
       if (exited) return;
+      if (e.type === 'said') flushText();   // it was read after all the text so far
       if (e.type === 'text') { const d = rw ? rw.push(e.delta) : e.delta; if (!d) return; if (d.trim()) hadText = true; e = { type: 'text', delta: d }; }
       try { emitOut(e); } catch { /* the engine's problem, not the turn's */ }
     },

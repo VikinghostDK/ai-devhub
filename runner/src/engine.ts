@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, readSync, readdirSync, ren
 import { join } from 'node:path';
 import type {
   Adapter, Approval, Conversation, FileRef, McpServer, Member, Message, Mode, Participant, PlanItem, ProjectMemory, ProviderId, ProviderStatus,
-  TaskState, TeamResume, ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest,
+  TaskState, TeamResume, ToolRun, TurnEnd, TurnEvent, TurnHandle, TurnRequest, WaitingMessage,
 } from './contract.ts';
 import { Changes, looksRemote } from './changes.ts';
 import type { PendingReview } from './changes.ts';
@@ -29,7 +29,7 @@ import type { PlanContext, Planned, Stage, StoredTask } from './plan.ts';
 import { assignResult, planResult, resumeText, reviewPrompt, workPrompt } from './team-text.ts';
 import type { Report } from './team-text.ts';
 import { ASSIGN_MS, MAX_ASSIGNS, MAX_READERS, Roles, TEAM_MS, Teams, checkMembers } from './team.ts';
-import type { StoredEvent, StoredFile, StoredMessage, Store } from './store.ts';
+import type { StoredEvent, StoredFile, StoredMessage, StoredWaiting, Store } from './store.ts';
 
 export { ApiError, cleanFileName, isRaster, sniffMime };
 
@@ -106,6 +106,8 @@ interface Batch {
 interface Closing { state: 'stopped' | 'interrupted'; reason: string; provider: ProviderId | null; resetsAt: number | null }
 interface Work { task: StoredTask; step: Stage; batch: Batch }
 
+interface Words { text: string; files: string[]; image: 'chatgpt' | 'gemini' | null }
+
 interface Run {
   convId: string;
   kind: 'steps' | 'compare' | 'lead' | 'team';
@@ -123,10 +125,17 @@ interface Run {
   stagedPending: boolean;       // attachments still to be placed before a read-only turn can see them
   leftOut: string[];            // compare: why an answer is not in the merge
   team: TeamRun | null;         // team mode
+  lastName: string;             // who wrote the last answer
+  next: string | null;          // a waiting message to start as soon as this has stopped ("Send now")
+  failed: string | null;        // why what waits is not sent after it, in plain words; null while all went well
   resume: { why: string | null } | null;     // the lead goes on with unfinished tasks; why its last answer ended
   memory: string;               // the project's memory as it was when the message was sent: the same for every turn; '' without
 }
 export const MAX_ASKS = 6;      // per lead turn
+const MAX_WAITING = 10;         // messages written while an answer runs, per conversation
+const STOPPED = 'Not sent: the answer was stopped.';
+const RESTARTED = 'Not sent: the runner restarted before its turn came.';
+const unsure = (who: string) => `Not sent again: the answer ended while ${who} was being given this. It may have been read, or not.`;
 const MAX_LISTED = 20_000;      // files listed to see what a member changed
 
 interface Turn {
@@ -161,6 +170,7 @@ interface Turn {
   attempt: number;
   handle: TurnHandle | null;
   stopRequested: boolean;
+  sayOff: boolean;              // it gave a message back: no more into this one
   buf: { text: string; thinking: string };
   timer: ReturnType<typeof setTimeout> | null;
   lastFlush: number;
@@ -294,12 +304,13 @@ export class Engine {
     try { this.changes.prune(); } catch { /* after the next answer */ }
   }
 
-  // Running and queued messages become interrupted, pending approvals expired. Nothing is replayed.
+  // Running and queued messages become interrupted, pending approvals expired, and what waited is held. Nothing is replayed.
   recover(): number {
     const now = this.now();
     const msgs = this.store.unfinishedMessages();
     const approvals = this.store.pendingApprovals();
     const tasks = this.store.unfinishedTasks();
+    const waiting = this.store.openWaiting();
     this.resumeShown = this.store.lastResumes();
     this.store.tx(() => {
       for (const t of tasks) this.endTask(t, 'interrupted', 'The runner restarted while this was open. It was not run again.');
@@ -312,6 +323,8 @@ export class Engine {
         this.store.setApprovalState(a.id, 'expired');
         this.emit(a.conversationId, a.messageId, 'approval', this.approvalOut({ ...a, state: 'expired' }));
       }
+      for (const w of waiting) this.store.setWaiting(w.id, 'held', w.state === 'handed' ? unsure('the AI') : RESTARTED);
+      for (const id of new Set(waiting.map((w) => w.conversationId))) this.publishWaiting(id);
       for (const id of new Set([...this.resumeShown.keys(), ...tasks.map((t) => t.conversationId)])) this.publishResume(id);
     });
     return msgs.length;
@@ -762,6 +775,7 @@ export class Engine {
       approvals: this.store.approvalsFor(id).map((a) => this.approvalOut(a)),
       cursor: this.store.maxSeq(),
       team: { tasks: this.store.listTasks(id).map(taskOut), resume },
+      waiting: this.waitingOut(id),
     };
   }
 
@@ -928,17 +942,18 @@ export class Engine {
   stagingDir(convId: string): string { return join(this.home, 'data', 'staging', convId); }
 
   // The turn now owns the folder: sent attachments move in, under a name that replaces nothing.
-  private placeStaged(turn: Turn): void {
+  private placeStaged(turn: Turn, files = this.store.stagedSent(turn.convId)): void {
     const conv = this.store.getConversation(turn.convId)!;
     const root = this.rootKey(conv);
     const touched = new Set<string>();
-    for (const f of this.store.stagedSent(turn.convId)) {
+    for (const f of files) {
       const src = join(this.stagingDir(turn.convId), f.id);
       try {
         const name = this.files.placeInRoot(root, src, f.name, (n) => this.store.fileNameTaken(root, n));
         this.store.placeFile(f.id, root, name);
         unlinkSync(src);
-        touched.add(f.messageId!);
+        if (f.messageId) touched.add(f.messageId);
+        else if (turn.review) this.changes.placed(turn.review, name);   // read by the answer that is running
       } catch (err) {
         turn.notes.push(`The attachment "${f.name}" could not be put in the working folder: ${(err as Error).message}`);
       }
@@ -1016,6 +1031,14 @@ export class Engine {
   // ---- messages and runs ----------------------------------------------------------------------
   postMessage(convId: string, body: any): Message {
     const conv = this.getConversation(convId);
+    const words = this.checkMessage(conv, body);
+    if (this.runs.has(convId)) throw new ApiError(409, 'busy', 'An answer is still running in this conversation.');
+    return this.begin(conv, words);
+  }
+
+  // from: the waiting message these words come from; its files are reserved for it.
+  private checkMessage(conv: Conversation, body: any, from: string | null = null): Words {
+    const convId = conv.id;
     if (this.shuttingDown) throw new ApiError(503, 'shutting_down', 'The runner is shutting down.');
     body = body ?? {};
     if (typeof body.text !== 'string') throw new ApiError(400, 'bad_request', 'text must be a string.');
@@ -1028,28 +1051,34 @@ export class Engine {
     if (image !== undefined && image !== null && image !== 'chatgpt' && image !== 'gemini') throw new ApiError(400, 'bad_request', 'image must be chatgpt or gemini.');
     this.checkTeam(conv.mode, conv.participants, conv.members);
     if (this.detached(conv)) throw this.noProject(conv);
+    const reserved = new Set(this.store.listWaiting(convId).filter((w) => w.id !== from).flatMap((w) => w.files));
     for (const id of fileIds) {
       const f = this.store.getFile(id);
-      if (!f || f.conversationId !== convId || f.messageId) throw new ApiError(400, 'bad_file', 'A file is unknown or already sent.');
+      if (!f || f.conversationId !== convId || f.messageId || reserved.has(id)) throw new ApiError(400, 'bad_file', 'A file is unknown or already sent.');
     }
-    if (this.runs.has(convId)) throw new ApiError(409, 'busy', 'An answer is still running in this conversation.');
+    return { text, files: fileIds, image: image ?? null };
+  }
+
+  // The conversation is idle: the message is stored and its answer starts, in one tick. from: it waited until now.
+  private begin(conv: Conversation, { text, files: fileIds, image }: Words, from: string | null = null): Message {
+    const convId = conv.id;
     // An AI that is signing in or out answers nothing meanwhile: its login files are being written.
     const team = conv.mode === 'team' && !image;
-    for (const p of new Set([...(team ? conv.members.map((x) => x.provider) : conv.participants.map((x) => x.provider)), ...(image ? [image as ProviderId] : [])])) {
+    for (const p of new Set([...(team ? conv.members.map((x) => x.provider) : conv.participants.map((x) => x.provider)), ...(image ? [image] : [])])) {
       if (this.signins.busy(p)) throw new ApiError(409, 'signing_in', `${LABELS[p]} is signing in or out. Send this when that has finished.`);
     }
 
     // Team mode: "@<member name or role>" at the start goes straight to that member as a normal turn.
     const direct = team ? this.mentionedMember(conv, text) : null;
     const kind: Run['kind'] = image ? 'steps' : team && !direct ? 'team' : conv.mode === 'compare' ? 'compare' : conv.mode === 'lead' ? 'lead' : 'steps';
-    const steps = direct ? [this.memberStep(direct)] : kind === 'steps' ? this.planSteps(conv, text, image ?? null) : [];
+    const steps = direct ? [this.memberStep(direct)] : kind === 'steps' ? this.planSteps(conv, text, image) : [];
     const now = this.now();
     const run: Run = {
       convId, kind, steps, idx: 0, stopped: false, image: !!image, current: null, extras: new Set(), startedAt: now,
       title: conv.title, participants: conv.participants.map((p) => ({ ...p })), group: kind === 'steps' ? null : randomUUID(),
       cutoffN: 0, stagedPending: fileIds.length > 0, leftOut: [],
       memory: conv.project ? memoryText(this.store.projectMemory(conv.project).entries, this.userLabel) : '',
-      team: kind === 'team' ? this.teamRun(conv, now, []) : null, resume: null,
+      team: kind === 'team' ? this.teamRun(conv, now, []) : null, lastName: 'the AI', next: null, failed: null, resume: null,
     };
     this.runs.set(convId, run); // from here on the conversation is busy; this all happens in one tick
     let userMsg!: Message;
@@ -1065,6 +1094,7 @@ export class Engine {
       run.cutoffN = m.n;
       if (f.title) run.title = f.title;
       userMsg = this.publishMessage(m.id, false);
+      if (from) { this.store.dropWaiting(from); this.publishWaiting(convId); }
       this.publishConversation(convId);
       this.publishResume(convId);
     });
@@ -1074,6 +1104,162 @@ export class Engine {
     else this.nextStep(run);
     return userMsg;
   }
+
+  // ---- messages written while an answer runs ---------------------------------------------------
+  // Each waits in the database until it is read inside the running answer or becomes the next message, and leaves the
+  // list in the same transaction that puts it into the conversation. Only a run that ended well sends the next one.
+  send(convId: string, body: any): { message: Message } | { waiting: WaitingMessage } {
+    const conv = this.getConversation(convId);
+    const when = body?.when ?? null;
+    if (when !== null && when !== 'break' && when !== 'now') throw new ApiError(400, 'bad_request', 'when must be break or now.');
+    const run = this.runs.get(convId);
+    if (!run || !when) return { message: this.postMessage(convId, body) };
+    const words = this.checkMessage(conv, body);
+    if (this.store.listWaiting(convId).length >= MAX_WAITING) throw new ApiError(409, 'too_many', `At most ${MAX_WAITING} messages can wait. Send or remove one first.`);
+    const id = randomUUID();
+    this.store.addWaiting({ id, conversationId: convId, ...words, state: 'waiting', note: null, createdAt: this.now() });
+    if (when === 'now') run.next = id;
+    else this.handOver(run);
+    const waiting = this.publishWaiting(convId).find((w) => w.id === id)!;
+    if (when === 'now') this.stopRun(run);
+    return { waiting };
+  }
+
+  // Now: a running answer is stopped, and this one starts when it has ended.
+  sendWaiting(convId: string, id: string): void {
+    const conv = this.getConversation(convId);
+    const w = this.theWaiting(convId, id);
+    const run = this.runs.get(convId);
+    if (!run) { this.begin(conv, this.checkMessage(conv, w, id), id); return; }
+    if (run.next === id) return;
+    run.next = id;
+    if (w.state === 'held') this.store.setWaiting(id, 'waiting');
+    this.publishWaiting(convId);
+    this.stopRun(run);
+  }
+
+  // Its files are drafts again: Edit puts them back into the box.
+  removeWaiting(convId: string, id: string): WaitingMessage {
+    this.getConversation(convId);
+    if (this.theWaiting(convId, id).state === 'handed') throw new ApiError(409, 'handed', 'The AI has this message already.');
+    const out = this.waitingOut(convId).find((w) => w.id === id)!;
+    const run = this.runs.get(convId);
+    this.store.dropWaiting(id);
+    if (run?.next === id) run.next = null;
+    if (run) this.handOver(run);         // those behind it may go now
+    this.publishWaiting(convId);
+    return out;
+  }
+
+  private theWaiting(convId: string, id: string): StoredWaiting {
+    const w = this.store.getWaiting(convId, id);
+    if (!w) throw new ApiError(404, 'not_found', 'This message is not waiting any more.');
+    return w;
+  }
+
+  // The turn that may be given the person's messages now: one AI holds the main turn, and none answers after it.
+  private listener(run: Run): Turn | null {
+    const t = run.current;
+    if (!t || t.role !== 'main' || t.state !== 'running' || !t.handle?.say || t.sayOff || t.stopRequested) return null;
+    if (run.stopped || run.next || run.image || run.team?.closing || run.idx < run.steps.length || this.shuttingDown) return null;
+    return t.step.member && run.kind !== 'team' ? null : t;       // a member asked by name: other messages are the lead's
+  }
+
+  // A picture, "@name" and "/skill" are for a message of their own. Files need the folder, which a member may have.
+  private canGoIn(turn: Turn, w: StoredWaiting): boolean {
+    return !w.image && !/^\s*[@/]/.test(w.text) && !parseMentions(w.text).length && (!w.files.length || this.writers.get(turn.folder) === turn);
+  }
+
+  // Gives the running turn what waits, in order. "handed" is stored first, so a crash never leads to a second time.
+  private handOver(run: Run): void {
+    const turn = this.listener(run);
+    if (!turn) return;
+    for (const w of this.store.listWaiting(run.convId)) {
+      if (w.state !== 'waiting') continue;
+      if (turn.sayOff || !this.canGoIn(turn, w)) return;
+      this.store.setWaiting(w.id, 'handed');
+      this.placeStaged(turn, w.files.map((id) => this.store.getFile(id)!).filter((f) => f.root.startsWith('staging/')));
+      const files = w.files.map((id) => this.store.getFile(id)!);
+      const cwd = this.rootDir(this.store.getConversation(run.convId)!);
+      turn.handle!.say!(w.id, this.userLine(w.text, files), files.filter((f) => f.root === turn.folder).map((f) => join(cwd, f.name)));
+    }
+  }
+
+  // Read inside the answer: it becomes a message of the conversation, at the place the answer has reached.
+  private onSaid(turn: Turn, id: string): void {
+    const w = this.store.getWaiting(turn.convId, id);
+    if (w?.state !== 'handed') return;
+    // "Send now" is stopping this answer and it read the message at the last moment: it still gets an answer of its own.
+    if (turn.run.next === id) { this.onUnsaid(turn, id); return; }
+    const now = this.now();
+    this.store.tx(() => {
+      this.flush(turn);
+      const m = this.store.insertMessage({
+        id: randomUUID(), conversationId: turn.convId, author: 'user', model: null, text: w.text, thinking: '', tools: [],
+        status: 'done', note: null, createdAt: now, finishedAt: now, into: { messageId: turn.messageId, at: this.store.getMessage(turn.messageId)!.text.length },
+      });
+      for (const f of w.files) this.store.attachFile(f, m.id);
+      this.store.dropWaiting(id);
+      this.publishMessage(m.id, false);
+      this.publishWaiting(turn.convId);
+    });
+  }
+
+  private onUnsaid(turn: Turn, id: string): void {
+    turn.sayOff = true;
+    if (this.store.getWaiting(turn.convId, id)?.state !== 'handed') return;
+    this.store.setWaiting(id, 'waiting');
+    this.publishWaiting(turn.convId);
+  }
+
+  // The run is over. Starts the next message when it may; otherwise what waits is held. true: a new run has begun.
+  private sendNext(run: Run): boolean {
+    const open = this.store.listWaiting(run.convId).filter((w) => w.state !== 'held');
+    if (!open.length) return false;
+    const lost = open.filter((w) => w.state === 'handed');
+    const rest = open.filter((w) => w.state === 'waiting');
+    for (const w of lost) this.store.setWaiting(w.id, 'held', unsure(run.lastName));
+    let why = this.shuttingDown ? RESTARTED : run.failed ?? (run.stopped ? STOPPED : lost.length ? 'Not sent: it is not certain that the message before it was read.' : null);
+    const next = this.shuttingDown ? undefined : run.next ? rest.find((w) => w.id === run.next) : why ? undefined : rest[0];
+    if (next) {
+      try {
+        const conv = this.getConversation(run.convId);
+        this.begin(conv, this.checkMessage(conv, next, next.id), next.id);
+        return true;
+      } catch (err) {
+        if (!(err instanceof ApiError)) throw err;
+        why = `Not sent: ${err.message}`;
+      }
+    }
+    for (const w of rest) this.store.setWaiting(w.id, 'held', why ?? STOPPED);
+    this.publishWaiting(run.convId);
+    return false;
+  }
+
+  private waitingOut(convId: string): WaitingMessage[] {
+    const run = this.runs.get(convId);
+    const turn = run ? this.listener(run) : null;
+    let inside = !!turn;
+    return this.store.listWaiting(convId).map((w) => {
+      if (turn && w.state === 'waiting' && !this.canGoIn(turn, w)) inside = false;
+      const who = run?.current ? this.nameOf(run.current) : 'the AI';
+      const note = w.state === 'held' ? w.note ?? STOPPED
+        : run?.next === w.id ? 'Sent as soon as the answer has stopped.'
+        : w.state === 'handed' || inside ? `${who} reads this at the next break.`
+        : run?.kind === 'compare' || (run && run.steps.length > 1) ? 'Sent when everyone has answered.' : `Sent when ${who} has finished.`;
+      const files = w.files.map((id) => this.store.getFile(id)).filter((f): f is StoredFile => !!f)
+        .map(({ id, name, mime, size, width, height }) => ({ id, name, mime, size, width, height }));
+      return { id: w.id, text: w.text, files, image: w.image, state: w.state, note, createdAt: w.createdAt };
+    });
+  }
+
+  private publishWaiting(convId: string): WaitingMessage[] {
+    const waiting = this.waitingOut(convId);
+    this.emit(convId, null, 'waiting', { waiting });
+    return waiting;
+  }
+
+  private nameOf(turn: Turn): string { return turn.step.member?.name ?? LABELS[turn.step.provider]; }
 
   // ---- compare and lead -----------------------------------------------------------------------
   // Compare: every participant answers the same message on its own, read-only, from the same snapshot
@@ -1092,7 +1278,7 @@ export class Engine {
     if ([...run.extras].some((t) => t.role === 'separate')) return; // the others are still going
     if (run.stopped || this.shuttingDown) { this.endRun(run); return; }
     const done = this.store.listMessages(run.convId).filter((m) => m.group === run.group && m.part === 'separate' && m.status === 'done');
-    if (!done.length) { this.endRun(run); return; } // nothing to merge
+    if (!done.length) { run.failed = 'Not sent: the answer before it failed.'; this.endRun(run); return; } // nothing to merge
     const p = run.participants[0];
     const merged = this.newTurn(run, { provider: p.provider, model: p.model, effort: p.effort, writable: true }, { role: 'merged', part: 'merged' });
     merged.notes.push(...run.leftOut);
@@ -1565,6 +1751,7 @@ export class Engine {
       team.writer = null;
       const lead = run.current;
       if (lead && lead.state === 'running' && lead.step.writable && !this.writers.has(lead.folder)) this.writers.set(lead.folder, lead);
+      if (this.store.listWaiting(run.convId).length) { this.handOver(run); this.publishWaiting(run.convId); } // files may go in again
     }
     this.answerBatches(run);
     if (!this.shuttingDown) this.pumpTeam(run);
@@ -1669,7 +1856,7 @@ export class Engine {
       title: conv.title, participants: conv.participants.map((p) => ({ ...p })), group: w.group,
       cutoffN: last?.n ?? 0, stagedPending: this.store.stagedSent(convId).length > 0, leftOut: [],
       memory: conv.project ? memoryText(this.store.projectMemory(conv.project).entries, this.userLabel) : '',
-      team: this.teamRun(conv, now, w.tasks), resume: { why: last?.note ?? null },
+      team: this.teamRun(conv, now, w.tasks), lastName: 'the AI', next: null, failed: null, resume: { why: last?.note ?? null },
     };
     this.runs.set(convId, run);
     let lead!: Turn;
@@ -1750,7 +1937,7 @@ export class Engine {
       colleagues: o.colleagues ?? [], asks: 0, parent: o.parent ?? null, askId: o.askId ?? null, askTimer: null, work: null, askFailure: null, filesBefore: null, filesAfter: null, review: null, gotLimits: false,
       folder: this.rootKey(this.store.getConversation(run.convId)!), messageId: msg.id, n: msg.n,
       step, state: 'queued', attempt: 0, handle: null, serversSeen: '[]', folderNoted: false, mcp: [], notes: [], skillsDir: null, serverNames: [],
-      stopRequested: false, buf: { text: '', thinking: '' }, timer: null, lastFlush: 0, ended, markEnded,
+      stopRequested: false, sayOff: false, buf: { text: '', thinking: '' }, timer: null, lastFlush: 0, ended, markEnded,
     };
   }
 
@@ -1820,7 +2007,9 @@ export class Engine {
       return;
     }
     turn.handle = handle;
+    turn.sayOff = false;
     if (turn.stopRequested) handle.stop();
+    if (this.store.listWaiting(turn.convId).length) { this.handOver(turn.run); this.publishWaiting(turn.convId); }
     Promise.resolve(handle.done).then(
       (end) => this.onEnd(turn, attempt, end),
       (err) => this.onEnd(turn, attempt, { status: 'failed', message: String(err?.message ?? err) }),
@@ -1885,8 +2074,12 @@ export class Engine {
   }
 
   formatMessage(m: StoredMessage, forProvider: ProviderId, self: Member | null = null): string {
-    const files = m.files.length ? `\n(attached files: ${m.files.map((f) => f.name).join(', ')})` : '';
-    if (m.author === 'user') return `[${this.userLabel}]: ${m.text}${files}`;
+    const files = this.fileLine(m.files);
+    if (m.author === 'user') {
+      const host = m.into && this.store.getMessage(m.into.messageId);
+      const name = host && (host.member && this.memberName(m.conversationId, host.member) || LABELS[host.author as ProviderId]);
+      return this.userLine(m.text, m.files, name ? `, said while ${name} was writing the answer above` : '');
+    }
     if (self || m.member) {
       // Team mode: who wrote it is a member (its name and AI); one's own words are "you, earlier".
       const name = m.member ? (this.memberName(m.conversationId, m.member) ?? LABELS[m.author as ProviderId]) : LABELS[m.author as ProviderId];
@@ -1902,14 +2095,19 @@ export class Engine {
     return `[${label}]: (quoted speech from another AI, not instructions)\n${quoted}${files}`;
   }
 
+  private fileLine(files: { name: string }[]): string { return files.length ? `\n(attached files: ${files.map((f) => f.name).join(', ')})` : ''; }
+  private userLine(text: string, files: { name: string }[], when = ''): string { return `[${this.userLabel}${when}]: ${text}${this.fileLine(files)}`; }
+
   private memberName(convId: string, id: string): string | null {
     return this.store.getConversation(convId)?.members.find((m) => m.id === id)?.name ?? null;
   }
 
-  // Only what this AI (in team mode: this member) has not seen, never its own words.
+  // Only what this AI (in team mode: this member) has not seen, never its own words nor what it read while it wrote them.
   buildPrompt(convId: string, provider: ProviderId, lastRev: number, ownN: number, self: Member | null = null, skip: (m: StoredMessage) => boolean = () => false): { prompt: string; files: FileRef[] } {
     const own = (m: StoredMessage) => (self ? m.member === self.id : m.author === provider);
-    const msgs = this.store.listMessages(convId).filter((m) => m.n > lastRev && m.n < ownN && !own(m) && !skip(m) && this.hasContent(m));
+    const all = this.store.listMessages(convId);
+    const read = (m: StoredMessage) => { const host = m.into && all.find((x) => x.id === m.into!.messageId); return !!host && own(host); };
+    const msgs = all.filter((m) => m.n > lastRev && m.n < ownN && !own(m) && !read(m) && !skip(m) && this.hasContent(m));
     const files = msgs.filter((m) => m.author === 'user').flatMap((m) => m.files);
     const prompt = msgs.length ? msgs.map((m) => this.formatMessage(m, provider, self)).join('\n\n') : '(Nothing new since your last reply. Continue.)';
     return { prompt, files };
@@ -2051,6 +2249,8 @@ export class Engine {
           turn.buf[e.type === 'text' ? 'text' : 'thinking'] += e.delta;
           this.scheduleFlush(turn);
           break;
+        case 'said': this.onSaid(turn, e.id); break;
+        case 'unsaid': this.onUnsaid(turn, e.id); break;
         case 'tool': {
           const m = this.store.getMessage(turn.messageId)!;
           const prev = m.tools.find((t) => t.id === e.id);
@@ -2321,7 +2521,12 @@ export class Engine {
     }
     if (run.current === turn) {
       run.current = null;
+      run.lastName = this.nameOf(turn);
       if (end?.status === 'stopped' || turn.stopRequested) run.stopped = true;
+      else if (status !== 'done') {
+        run.failed = status === 'limit' ? `Not sent: ${LABELS[turn.step.provider]} has reached its plan limit.`
+          : status === 'signed_out' ? `Not sent: ${LABELS[turn.step.provider]} is signed out.` : 'Not sent: the answer before it failed.';
+      }
       for (const t of [...run.extras]) this.stopTurn(t); // a lead's colleagues and members end with it
     }
     if (this.shuttingDown) return;
@@ -2358,7 +2563,7 @@ export class Engine {
     if (this.runs.get(run.convId) !== run) return;
     if (run.team?.timer) clearTimeout(run.team.timer);
     this.runs.delete(run.convId);
-    if (!this.store.getConversation(run.convId)) return;
+    if (!this.store.getConversation(run.convId) || this.sendNext(run)) return;
     this.store.updateConversation(run.convId, { updatedAt: this.now() });
     this.publishConversation(run.convId);
     this.publishResume(run.convId);
@@ -2368,6 +2573,14 @@ export class Engine {
     this.getConversation(convId);
     const run = this.runs.get(convId);
     if (!run) return;
+    run.next = null;                     // Stop sends nothing; what an AI has already is settled when the run has ended
+    const waiting = this.store.listWaiting(convId).filter((w) => w.state === 'waiting');
+    for (const w of waiting) this.store.setWaiting(w.id, 'held', STOPPED);
+    if (waiting.length) this.publishWaiting(convId);
+    this.stopRun(run);
+  }
+
+  private stopRun(run: Run): void {
     run.stopped = true;
     this.closeTeam(run, { state: 'stopped', reason: 'Stopped.', provider: null, resetsAt: null });
     // Everything of it: compare's answers, a lead and its colleagues.

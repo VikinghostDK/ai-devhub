@@ -458,13 +458,17 @@ export function createApi(engine: Engine, o: ApiOptions) {
       if (seg.length === 3) {
         if (seg[2] === 'messages' && m === 'POST') {
           const b = await body();
-          return send(res, 202, { message: engine.postMessage(id, b) });
+          return send(res, 202, engine.send(id, b));
         }
         if (seg[2] === 'stop' && m === 'POST') { engine.stop(id); return send(res, 202, {}); }
         if (seg[2] === 'resume' && m === 'POST') { const b = await body(); return send(res, 202, engine.resumeTeam(id, b)); }
         if (seg[2] === 'files' && m === 'POST') return upload(req, res, id);
         if (seg[2] === 'events' && m === 'GET') return stream(req, res, id, url);
         if (seg[2] === 'changes' && m === 'GET') return send(res, 200, engine.listChanges(id));
+      }
+      if (seg[2] === 'waiting') {
+        if (seg.length === 4 && m === 'DELETE') return send(res, 200, { waiting: engine.removeWaiting(id, seg[3]) });
+        if (seg.length === 5 && seg[4] === 'send' && m === 'POST') { engine.sendWaiting(id, seg[3]); return send(res, 202, {}); }
       }
       if (seg[2] === 'changes') {
         if (seg.length === 4 && m === 'GET') return send(res, 200, engine.changeDetail(id, seg[3], url.searchParams.get('path')));

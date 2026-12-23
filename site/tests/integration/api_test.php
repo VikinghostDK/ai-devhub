@@ -202,6 +202,30 @@ test('runner errors pass through with their status and body', function () {
     ok(in_array($b->write('POST', '/api/personal/approvals/nope', ['allow' => true])['status'], [404, 409], true), 'unknown approval refused');
 });
 
+test('messages written while an AI answers wait, are taken back once, sent now, and held after a stop', function () {
+    $b = signed_in();
+    $csrf = json_decode($b->get('/api/session')['body'], true)['csrf'];
+    $conv = json_decode($b->write('POST', '/api/personal/conversations', ['title' => 'Waiting'], $csrf)['body'], true);
+    $base = "/api/personal/conversations/{$conv['id']}";
+    $snap = fn () => json_decode($b->get($base)['body'], true);
+    $say = fn (string $text, array $more) => $b->write('POST', "$base/messages", ['text' => $text, 'files' => []] + $more, $csrf);
+    eq(202, $say('hang on', [])['status']);
+    eq(409, $say('no when', [])['status'], 'without when: as before');
+    $one = json_decode($say('one', ['when' => 'break'])['body'], true)['waiting'];
+    $two = json_decode($say('two', ['when' => 'break'])['body'], true)['waiting'];
+    eq(['one', 'two'], array_column($snap()['waiting'], 'text'));
+    eq(403, $b->request('DELETE', "$base/waiting/{$one['id']}")['status'], 'needs the CSRF token');
+    $del = $b->request('DELETE', "$base/waiting/{$one['id']}", ['headers' => ["X-CSRF-Token: $csrf"]]);
+    eq([200, 'one'], [$del['status'], json_decode($del['body'], true)['waiting']['text']]);
+    eq(404, $b->request('DELETE', "$base/waiting/{$one['id']}", ['headers' => ["X-CSRF-Token: $csrf"]])['status']);
+    eq(202, $b->write('POST', "$base/stop", [], $csrf)['status']);
+    eq(['held'], array_column($snap()['waiting'], 'state'), 'a stop sends nothing');
+    eq(202, $b->write('POST', "$base/waiting/{$two['id']}/send", [], $csrf)['status']);
+    $s = $snap();
+    eq([[], 1], [$s['waiting'], count(array_filter($s['messages'], fn ($m) => $m['text'] === 'two'))], 'sent once');
+    eq(405, $b->get("$base/waiting/{$two['id']}/send")['status']);
+});
+
 test('approvals: allow once, then 409', function () {
     $b = signed_in();
     $csrf = $b->csrf();

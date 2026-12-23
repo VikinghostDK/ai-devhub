@@ -8,13 +8,15 @@ import type {
 } from './contract.ts';
 import type { StoredTask } from './plan.ts';
 
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 export interface StoredEvent { seq: number; conversationId: string; messageId: string | null; event: string; data: unknown }
 // root: the folder the file lives in, as an /fs path: "projects/<name>" or "conversations/<id>".
 export interface StoredFile extends FileRef { conversationId: string; messageId: string | null; createdAt: number; root: string }
 export interface StoredTrash { id: string; name: string; from: string; kind: 'folder' | 'file' | 'link'; size: number; deletedAt: number }
 export interface StoredApproval extends Approval { nativeId: string }
+// note: only why it is held; what happens with one that waits is worked out by the engine.
+export interface StoredWaiting { id: string; conversationId: string; text: string; files: string[]; image: 'chatgpt' | 'gemini' | null; state: 'waiting' | 'handed' | 'held'; note: string | null; createdAt: number }
 export interface NativeSession { sessionId: string | null; lastRev: number }
 export interface StoredMessage extends Message { n: number }
 export interface McpEntry {
@@ -209,7 +211,18 @@ const SCHEMA_V14 = `
   CREATE INDEX team_tasks_state ON team_tasks(state)
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14]; // MIGRATIONS[i] takes a database from version i to i + 1
+// Messages written while an answer ran, and where in an answer one was read.
+const SCHEMA_V15 = `
+  CREATE TABLE waiting (
+    n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, files TEXT NOT NULL, image TEXT, state TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL);
+  CREATE INDEX waiting_conv ON waiting(conversation_id, n);
+  ALTER TABLE messages ADD COLUMN into_id TEXT;
+  ALTER TABLE messages ADD COLUMN into_at INTEGER
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15]; // MIGRATIONS[i] takes a database from version i to i + 1
 
 export class Store {
   db: DatabaseSync;
@@ -438,18 +451,19 @@ export class Store {
       part: r.part ?? 'answer', group: r.group_id ?? null, askedBy: r.asked_by ?? null, question: r.question ?? null,
       member: r.member ?? null, role: r.role ?? null, task: r.task ?? null, assignedBy: r.assigned_by ?? null,
       changed: r.changed == null ? null : JSON.parse(r.changed) as string[],
+      into: r.into_id == null ? null : { messageId: r.into_id, at: Number(r.into_at) },
       text, thinking, tools: JSON.parse(r.tools) as ToolRun[], files: this.filesForMessage(r.id),
       status: r.status, note: r.note ?? null, createdAt: Number(r.created_at),
       finishedAt: r.finished_at == null ? null : Number(r.finished_at),
     };
   }
 
-  insertMessage(m: Omit<Message, 'files' | 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy' | 'changed'>
-    & Partial<Pick<Message, 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy'>>): StoredMessage {
-    this.db.prepare(`INSERT INTO messages (id, conversation_id, author, model, text, thinking, tools, status, note, created_at, finished_at, part, group_id, asked_by, question, member, role, task, assigned_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.id, m.conversationId, m.author, m.model, m.text, m.thinking,
+  insertMessage(m: Omit<Message, 'files' | 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy' | 'changed' | 'into'>
+    & Partial<Pick<Message, 'part' | 'group' | 'askedBy' | 'question' | 'member' | 'role' | 'task' | 'assignedBy' | 'into'>>): StoredMessage {
+    this.db.prepare(`INSERT INTO messages (id, conversation_id, author, model, text, thinking, tools, status, note, created_at, finished_at, part, group_id, asked_by, question, member, role, task, assigned_by, into_id, into_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(m.id, m.conversationId, m.author, m.model, m.text, m.thinking,
       JSON.stringify(m.tools), m.status, m.note, m.createdAt, m.finishedAt, m.part ?? 'answer', m.group ?? null, m.askedBy ?? null, m.question ?? null,
-      m.member ?? null, m.role ?? null, m.task ?? null, m.assignedBy ?? null);
+      m.member ?? null, m.role ?? null, m.task ?? null, m.assignedBy ?? null, m.into?.messageId ?? null, m.into?.at ?? null);
     return this.getMessage(m.id)!;
   }
 
@@ -590,9 +604,10 @@ export class Store {
       .all(conversationId, `staging/${conversationId}`) as Row[]).map((r) => this.toFile(r));
   }
 
-  // Drafts never sent: staged files without a message, older than the cut-off.
+  // Drafts never sent: staged files without a message, older than the cut-off, and not of a message that waits.
   stagedUnsentBefore(cutoff: number): StoredFile[] {
-    return (this.db.prepare("SELECT * FROM files WHERE root LIKE 'staging/%' AND message_id IS NULL AND created_at < ?").all(cutoff) as Row[]).map((r) => this.toFile(r));
+    return (this.db.prepare(`SELECT * FROM files WHERE root LIKE 'staging/%' AND message_id IS NULL AND created_at < ?
+      AND id NOT IN (SELECT j.value FROM waiting, json_each(waiting.files) j)`).all(cutoff) as Row[]).map((r) => this.toFile(r));
   }
 
   placeFile(id: string, root: string, name: string): void {
@@ -921,8 +936,44 @@ export class Store {
     const m = this.db.prepare("SELECT n, member FROM messages WHERE conversation_id = ? AND group_id = ? AND part = 'answer' ORDER BY n DESC LIMIT 1")
       .get(conversationId, t.group_id) as Row | undefined;
     if (!m) return null;
-    const later = this.db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND author = 'user' AND n > ? LIMIT 1").get(conversationId, m.n);
+    const later = this.db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND author = 'user' AND into_id IS NULL AND n > ? LIMIT 1").get(conversationId, m.n);
     return later ? null : { group: t.group_id, lead: m.member ?? null };
+  }
+
+  // ---- messages written while an answer runs ---------------------------------------------------
+  private toWaiting(r: Row): StoredWaiting {
+    return {
+      id: r.id, conversationId: r.conversation_id, text: r.text, files: JSON.parse(r.files) as string[], image: r.image ?? null,
+      state: r.state, note: r.note ?? null, createdAt: Number(r.created_at),
+    };
+  }
+
+  // In the order they were written.
+  listWaiting(conversationId: string): StoredWaiting[] {
+    return (this.db.prepare('SELECT * FROM waiting WHERE conversation_id = ? ORDER BY n').all(conversationId) as Row[]).map((r) => this.toWaiting(r));
+  }
+
+  getWaiting(conversationId: string, id: string): StoredWaiting | null {
+    const r = this.db.prepare('SELECT * FROM waiting WHERE conversation_id = ? AND id = ?').get(conversationId, id) as Row | undefined;
+    return r ? this.toWaiting(r) : null;
+  }
+
+  // Those that were not held when the runner ended.
+  openWaiting(): StoredWaiting[] {
+    return (this.db.prepare("SELECT * FROM waiting WHERE state <> 'held' ORDER BY n").all() as Row[]).map((r) => this.toWaiting(r));
+  }
+
+  addWaiting(w: StoredWaiting): void {
+    this.db.prepare('INSERT INTO waiting (id, conversation_id, text, files, image, state, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(w.id, w.conversationId, w.text, JSON.stringify(w.files), w.image, w.state, w.note, w.createdAt);
+  }
+
+  setWaiting(id: string, state: StoredWaiting['state'], note: string | null = null): void {
+    this.db.prepare('UPDATE waiting SET state = ?, note = ? WHERE id = ?').run(state, note, id);
+  }
+
+  dropWaiting(id: string): void {
+    this.db.prepare('DELETE FROM waiting WHERE id = ?').run(id);
   }
 
   // ---- team mode: roles and saved teams -----------------------------------------------------

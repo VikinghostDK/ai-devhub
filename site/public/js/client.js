@@ -8,7 +8,7 @@ export const PROVIDERS = ['claude', 'chatgpt', 'gemini'];
 export const MODES = ['solo', 'round', 'compare', 'lead', 'team']; // compare needs at least two participants (400 too_few); lead: participants[0] leads; team: members[0] leads
 export const MAX_UPLOAD = 50 * 1024 * 1024;
 const RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
-const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits', 'task', 'resume'];
+const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits', 'task', 'resume', 'waiting'];
 
 export class ApiError extends Error {
   constructor(status, code, message) { super(message || code); this.status = status; this.code = code; }
@@ -841,7 +841,7 @@ export function createClient(env = {}) {
     try {
       const snap = await api('GET', cat('/conversations/' + enc(id)));
       if (g !== generation) return;
-      state.current = { conversation: snap.conversation, messages: snap.messages || [], approvals: snap.approvals || [], team: teamFrom(snap.team), cursor: Number(snap.cursor) || 0 };
+      state.current = { conversation: snap.conversation, messages: snap.messages || [], approvals: snap.approvals || [], team: teamFrom(snap.team), waiting: snap.waiting || [], cursor: Number(snap.cursor) || 0 };
       state.attachments = []; state.uploads = []; state.error = null;
       changed();
       retries = 0;
@@ -875,10 +875,11 @@ export function createClient(env = {}) {
   }
 
   // ---- Messages, stop, approvals, files ------------------------------------------------------
-  async function send(text, { image = null } = {}) {
+  /** when, while an AI answers: 'break' (read at the next break, or sent after the answer) or 'now' (stops it). */
+  async function send(text, { image = null, when = 'break' } = {}) {
     if (!state.current || state.busy.send || state.uploads.some(u => u.status === 'uploading')) return null;
     const current = state.current;
-    const body = { text: String(text), files: state.attachments.map((f) => f.id) };
+    const body = { text: String(text), files: state.attachments.map((f) => f.id), when };
     if (image) body.image = image;
     setBusy('send', true);
     try {
@@ -891,7 +892,7 @@ export function createClient(env = {}) {
       if (r && r.message) upsertMessage(r.message);
       changed();
       activitySoon();
-      return r && r.message;
+      return r && (r.message || r.waiting);     // what waits comes with the stream
     } catch (e) { fail(e); return null; } finally { setBusy('send', false); }
   }
 
@@ -899,6 +900,30 @@ export function createClient(env = {}) {
     if (!state.current) return;
     try { await api('POST', cat('/conversations/' + enc(state.current.conversation.id) + '/stop'), {}); activitySoon(); } catch (e) { fail(e); }
   }
+
+  // ---- Messages that wait ----
+  async function sendWaiting(id) {
+    if (!state.current) return false;
+    try { await api('POST', cat('/conversations/' + enc(state.current.conversation.id) + '/waiting/' + enc(id) + '/send'), {}); activitySoon(); return true; } catch (e) { fail(e); return false; }
+  }
+  /** Takes it off the list. toEdit: gives it back for the box; null when it is gone, an AI has it, or another
+   *  conversation is open by now (its words are then kept as that conversation's draft). */
+  async function removeWaiting(id, toEdit = false) {
+    if (!state.current) return null;
+    const conv = state.current.conversation.id, key = draftKey();
+    try {
+      const { waiting } = await api('DELETE', cat('/conversations/' + enc(conv) + '/waiting/' + enc(id)));
+      if (key === draftKey()) {
+        state.current.waiting = state.current.waiting.filter((w) => w.id !== id);
+        changed();
+        return waiting;
+      }
+      if (toEdit) try { storage?.setItem(key, [waiting.text, storage.getItem(key)].filter(Boolean).join('\n\n')); } catch { /* storage full or off */ }
+      return null;
+    } catch (e) { fail(e); return null; }
+  }
+  /** The files of a message that goes back into the box. */
+  function attach(files) { state.attachments = [...state.attachments, ...files.filter((f) => !state.attachments.some((x) => x.id === f.id))]; changed(); }
 
   // ---- Resuming a team's unfinished tasks ----
   // One request per click, never repeated by itself. members: { taskId: memberId } for what the person
@@ -1121,6 +1146,7 @@ export function createClient(env = {}) {
         break;
       }
       case 'file': { const m = findMessage(d.messageId); if (m && !m.files.some((f) => f.id === d.file.id)) m.files.push(d.file); break; }
+      case 'waiting': state.current.waiting = d.waiting || []; break;
       case 'approval': upsertApproval(d); activitySoon(); break;
       case 'conversation': applyConversation(d); activitySoon(); break;
       // One whole task at a time; a new one goes last, so the numbers stay.
@@ -1145,7 +1171,7 @@ export function createClient(env = {}) {
     setBypass, setServers, bypassQuestion,
     api, request, refreshSession, categoryPath: cat, fail,
     loadConversations, search, showArchived, createConversation, openConversation, closeConversation,
-    updateConversation, deleteConversation, send, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, removeAttachment, fileUrl, dismissError, signOut,
+    updateConversation, deleteConversation, send, sendWaiting, removeWaiting, attach, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, removeAttachment, fileUrl, dismissError, signOut,
     // tabs, the account, the AIs' own sign-in
     addTab, updateTab, orderTabs, removeTab, reloadTabs,
     account, changePassword, totpStart, totpConfirm, totpOff, reauth, signOutAll, serverStatus, serverBackup, serverTool,

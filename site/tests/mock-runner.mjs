@@ -82,12 +82,36 @@ function newConversation(body) {
   const c = { id: id('c'), title: body.title || 'New conversation', mode: body.mode || 'solo', rounds: 1,
     participants: body.participants || [{ provider: 'claude', model: 'opus-5.5', effort: 'high' }],
     archived: false, createdAt: now(), updatedAt: now(), busy: false, project: body.project ?? null, bypass: !!body.bypass, servers: body.servers || [], members: team.members(body, teams, roles) };
-  conversations.set(c.id, { conv: c, messages: [], approvals: [] });
+  conversations.set(c.id, { conv: c, messages: [], approvals: [], waiting: [] });
   return c;
 }
 function message(conv, author, text, status) {
   return { id: id('m'), conversationId: conv, author, model: author === 'user' ? null : 'opus-5.5', text, thinking: '',
     tools: [], files: [], status, note: null, createdAt: now(), finishedAt: status === 'running' ? null : now() };
+}
+
+// Messages written while an answer runs: the next one goes after a good end, or at once when it was sent "now".
+function publishWaiting(e) { emit(e.conv.id, 'waiting', { waiting: e.waiting }); }
+function waitingOut(e, status) {
+  const w = e.waiting.find((x) => x.id === e.next) || (status === 'done' && e.waiting[0]?.state === 'waiting' ? e.waiting[0] : null);
+  e.next = null;
+  if (w) e.waiting.splice(e.waiting.indexOf(w), 1);
+  else for (const x of e.waiting) Object.assign(x, { state: 'held', note: 'Not sent: the answer was stopped.' });
+  publishWaiting(e);
+  if (w) begin(e, w.text, w.files, w.image);
+}
+function begin(e, text, refs, image) {
+  const u = message(e.conv.id, 'user', text, 'done');
+  u.files = refs;
+  e.messages.push(u);
+  emit(e.conv.id, 'message', u);
+  if (!team.start(e, u.text)) runTurn(e, u.text, image);
+  return u;
+}
+function sendNow(e, w) {
+  if (e.conv.busy) { e.next = w.id; for (const m of e.messages) if (m.status === 'running') m.finish('stopped'); return; }
+  e.next = w.id;
+  waitingOut(e, 'now');
 }
 
 // A scripted turn: a few text deltas, optionally an approval or an image, then done.
@@ -106,6 +130,7 @@ function runTurn(entry, userText, image) {
     if (status === 'stopped') m.note = 'Stopped.';
     emit(c.id, 'message', m);
     emit(c.id, 'conversation', c);
+    waitingOut(entry, status);
   };
   m.finish = finish;
   const tick = () => {
@@ -115,6 +140,7 @@ function runTurn(entry, userText, image) {
       emit(c.id, 'text', { messageId: m.id, delta: words[i++] });
       return setTimeout(tick, 30);
     }
+    if (/hang/.test(userText)) return;      // runs until it is stopped
     if (/approve/.test(userText) && !m.asked) {
       m.asked = true;
       const a = { id: id('a'), conversationId: c.id, messageId: m.id, provider: m.author, kind: 'command', title: 'npm install', detail: 'npm install left-pad', state: 'pending', createdAt: now() };
@@ -293,7 +319,7 @@ const server = http.createServer(async (req, res) => {
   switch (route) {
     case 'GET /conversations/:': {
       const approvals = e.approvals.map(({ resume, ...a }) => a);
-      return json(res, 200, { conversation: e.conv, messages: e.messages.map(strip), approvals, cursor: seq, team: team.state(e) });
+      return json(res, 200, { conversation: e.conv, messages: e.messages.map(strip), approvals, cursor: seq, team: team.state(e), waiting: e.waiting });
     }
     case 'PATCH /conversations/:': {
       const after = body.bypass ?? e.conv.bypass;
@@ -310,13 +336,25 @@ const server = http.createServer(async (req, res) => {
       if (e.conv.busy) return fail(res, 409, 'busy', 'Busy.');
       conversations.delete(p[1]); res.writeHead(204); return res.end();
     case 'POST /conversations/:/messages': {
-      if (e.conv.busy) return fail(res, 409, 'busy', 'Busy.');
-      const u = message(e.conv.id, 'user', String(body.text || ''), 'done');
-      u.files = (body.files || []).map((fid) => files.get(fid)?.ref).filter(Boolean);
-      e.messages.push(u);
-      emit(e.conv.id, 'message', u);
-      if (!team.start(e, u.text)) runTurn(e, u.text, body.image || null);
-      return json(res, 202, { message: u });
+      if (e.conv.busy && !body.when) return fail(res, 409, 'busy', 'Busy.');
+      const refs = (body.files || []).map((fid) => files.get(fid)?.ref).filter(Boolean);
+      if (!e.conv.busy) return json(res, 202, { message: begin(e, String(body.text || ''), refs, body.image || null) });
+      const w = { id: crypto.randomUUID(), text: String(body.text || ''), files: refs, image: body.image || null, state: 'waiting',
+        note: 'Claude reads this at the next break.', createdAt: now() };
+      e.waiting.push(w);
+      publishWaiting(e);
+      json(res, 202, { waiting: w });
+      if (body.when === 'now') sendNow(e, w);
+      return;
+    }
+    case 'DELETE /conversations/:/waiting/:':
+    case 'POST /conversations/:/waiting/:/send': {
+      const w = e.waiting.find((x) => x.id === p[3]);
+      if (!w) return fail(res, 404, 'not_found', 'That message no longer waits.');
+      if (req.method === 'POST') { json(res, 202, {}); return sendNow(e, w); }
+      e.waiting.splice(e.waiting.indexOf(w), 1);
+      publishWaiting(e);
+      return json(res, 200, { waiting: w });
     }
     case 'POST /conversations/:/stop':
       for (const m of e.messages) if (m.status === 'running') m.finish('stopped');
