@@ -1,0 +1,12 @@
+# The encrypted copy on another machine. Started by aiws-backup.service when a backup was good; does nothing until
+# `aiws-offsite setup` was run.
+[Unit]
+Description=AI DevHub: send the newest good backup to another machine, encrypted
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/opt/aiws/server/bin/aiws-offsite run

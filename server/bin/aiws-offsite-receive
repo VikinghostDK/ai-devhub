@@ -1,0 +1,54 @@
+#!/bin/sh
+# The other end of aiws-offsite: put this one file on the machine that keeps the encrypted copies. It needs a
+# POSIX shell and coreutils (with find), no root and nothing of AI DevHub. It runs as a forced command, from
+# ~/.ssh/authorized_keys of an account made for it:
+#   restrict,command="/usr/local/bin/aiws-offsite-receive /srv/aidevhub-copies" ssh-ed25519 AAAA... aidevhub-offsite
+# The key can then do only what is below, in that one folder, whatever it asks for:
+#   put NAME        takes a file on stdin, under a temporary name
+#   keep NAME SUM   gives it its name when its SHA-256 is SUM (a cut-off upload never counts). Never overwrites
+#   have            names on stdin; answers the ones that are here, and notes that they are still in use
+#   done            deletes what has not been in use for 30 days, only when a newer snapshot is here
+#   list            all names
+#   get NAME        the file
+# There is no way to delete or change a copy: a broken-into server cannot take its own backups with it. Everything here is
+# encrypted; the key that opens it is not on the server either.
+set -u
+LC_ALL=C; export LC_ALL
+umask 077
+fail() { echo "$1" >&2; exit "${2:-1}"; }
+[ $# -eq 1 ] || fail "usage: aiws-offsite-receive FOLDER (as a forced command)" 2
+mkdir -p -- "$1" && cd -- "$1" || fail "the folder cannot be used"
+set -f
+# Split into words here, and nowhere else: nothing of it is ever run.
+set -- ${SSH_ORIGINAL_COMMAND:-}
+name_ok() { case "$1" in ''|[!a-z0-9]*|*[!a-z0-9.-]*) return 1 ;; esac; [ ${#1} -le 101 ]; }
+op=${1:-}
+case "$op $#" in
+  'put 2'|'keep 3'|'get 2') name_ok "$2" || fail "not a name" 2 ;;
+  'have 1'|'done 1'|'list 1') ;;
+  *) fail "not allowed" 2 ;;
+esac
+case "$op" in
+  put)
+    [ ! -e "$2" ] || fail "it is here already" 3
+    cat > ".part.$2" || { rm -f ".part.$2"; fail "it could not be written"; } ;;
+  keep)
+    [ -f ".part.$2" ] || fail "nothing was sent under this name"
+    sum=$(sha256sum < ".part.$2") || fail "it cannot be read back"
+    [ "${sum%% *}" = "$3" ] || { rm -f ".part.$2"; fail "it did not arrive whole"; }
+    mv -n ".part.$2" "$2"
+    [ ! -e ".part.$2" ] || { rm -f ".part.$2"; fail "it is here already" 3; } ;;
+  have)
+    while read -r n; do
+      if name_ok "$n" && [ -f "$n" ]; then touch -c "$n" && echo "$n"; fi
+    done ;;
+  done)
+    find . -type f -name '.part.*' -mtime +1 -exec rm -f {} +
+    # Snapshots go first, what they point to a day later. Without a newer snapshot nothing goes.
+    if [ -n "$(find . -type f -name 's-*.age' -mtime -30)" ]; then
+      find . -type f -name 's-*.age' -mtime +30 -exec rm -f {} +
+      find . -type f -name 'o-*.age' -mtime +31 -exec rm -f {} +
+    fi ;;
+  list) ls ;;
+  get) [ -f "$2" ] || fail "it is not here"; cat "$2" ;;
+esac

@@ -137,7 +137,7 @@ wait_runner() { # ID: until its runner answers, AIWS_WAIT seconds at most
 version_of() { jq -r '.version // empty' "$1/runner/package.json" 2>/dev/null; }
 # site_answers: PHP answers through nginx (what it answers without a sign-in, or without HTTPS).
 site_answers() {
-  if [ -n "${AIWS_SITE_PROBE:-}" ]; then "$AIWS_SITE_PROBE"; return; fi
+  if [ -n "${AIWS_SITE_PROBE:-}" ]; then "$AIWS_SITE_PROBE"; return $?; fi   # ("return" alone means something else inside a trap)
   local host mode proxy code i a=(http://127.0.0.1/api/session)
   conf() { sed -n "s/^$1=//p" "$AIWS_ETC/install.conf" 2>/dev/null | tail -1; }
   host=$(conf HOST); mode=$(conf MODE); proxy=$(conf PROXY)

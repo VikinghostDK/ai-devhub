@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# An encrypted copy of the newest good backup on another machine (root).
+#   aiws-offsite setup --to USER@HOST [--port N] [--recipient age1...]   (on a terminal)
+#   aiws-offsite run                  sends what the other machine does not have yet (aiws-offsite.service, after each backup)
+#   aiws-offsite status
+#   aiws-offsite fetch --key FILE|- [--from FOLDER|ssh] [--into FOLDER] [DAY]
+#                                     gets a day back and decrypts it, for aiws-restore --dir
+# Encrypted with age: this server has the public half only. The private recovery key is shown once, at setup, and never
+# written here: no file, no log, no argument, no environment. Without it nobody can read the copies, you included.
+# Each part of a day is one object, o-<hmac of its checksum, with a secret of this server>.age, so an unchanged part is sent
+# once and its name tells nothing. The day's list follows last, as s-<day>-<time>.age. The other machine runs
+# aiws-offsite-receive, which cannot delete or overwrite on request.
+# Settings: /etc/aiws/offsite (root 0700, never in a backup). What the page shows: /var/lib/aiws/offsite-status.json.
+set +x -uo pipefail
+. "$(dirname "$(readlink -f "$0")")/aiws-backup-lib.sh"
+CONF=$AIWS_ETC/offsite
+STATUS=$VAR/offsite-status.json
+RECEIVER=$(dirname "$(readlink -f "$0")")/aiws-offsite-receive
+usage() { sed -n '3,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "aiws-offsite: $*" >&2; exit 1; }
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+need_root
+T=$(mktemp -d) || exit 1
+CLEAN=()
+trap 'rm -rf --one-file-system -- "$T" "${CLEAN[@]}"' EXIT
+trap 'exit 130' INT TERM HUP
+RECIPIENT_RE='^age1[02-9ac-hj-np-z]{58}$'
+OBJECT_RE='^o-[0-9a-f]{64}\.age$'
+
+conf() { sed -n "s/^$1=//p" "${2:-$CONF}/config" 2>/dev/null | tail -1; }
+ssh_opts() { # settings folder, port -> SSH: only our key, only the pinned host key, nothing of root's own settings
+  SSH=(ssh -F /dev/null -i "$1/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+    -o "UserKnownHostsFile=$1/known_hosts" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no
+    -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -p "$2")
+}
+load_conf() {
+  [ -f "$CONF/config" ] || return 1
+  TO=$(conf TO); PORT=$(conf PORT); ssh_opts "$CONF" "$PORT"
+}
+far() { "${SSH[@]}" -- "$TO" "$@"; }
+
+# --- setup ---
+cmd_setup() {
+  local to= port=22 recipient= key= out line hosts new again i fp
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || usage
+    case "$1" in --to) to=$2 ;; --port) port=$2 ;; --recipient) recipient=$2 ;; *) usage ;; esac
+    shift 2
+  done
+  [[ $to =~ ^[a-z_][a-z0-9_.-]{0,31}@([A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[?[0-9a-fA-F]*:[0-9a-fA-F:]+\]?)$ ]] || usage
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || usage
+  [ -z "$recipient" ] || [[ $recipient =~ $RECIPIENT_RE ]] || die "--recipient is the public half of an age key: age1..."
+  to=${to//[\[\]]/}
+  { [ -t 0 ] && : >/dev/tty; } 2>/dev/null || die "setup asks questions and shows a key once: run it on a terminal"
+  for i in age age-keygen ssh ssh-keygen ssh-keyscan perl; do command -v "$i" >/dev/null || die "$i is missing (run server/install.sh)"; done
+  [ -d "$AIWS_ETC" ] || die "$AIWS_ETC is missing: install AI DevHub first"
+  take_lock aiws-offsite || die "a copy is being sent; try again when it is done"
+  if [ -f "$CONF/config" ]; then ask "Copies already go to $(conf TO). This replaces that." || die "stopped; nothing was changed"; fi
+
+  # Everything is made beside the real folder, which appears only when all of it works.
+  new=$AIWS_ETC/.offsite.new
+  rm -rf --one-file-system -- "$new"; install -d -m 0700 "$new" || die "$new could not be made"
+  CLEAN+=("$new")
+  if [ -f "$CONF/id_ed25519" ]; then cp -p "$CONF/id_ed25519" "$CONF/id_ed25519.pub" "$new/" || die "the earlier SSH key could not be used"
+  else ssh-keygen -q -t ed25519 -N '' -C aidevhub-offsite -f "$new/id_ed25519" || die "no SSH key could be made"; fi
+
+  echo; echo "1. The other machine"
+  hosts=$(ssh-keyscan -T 10 -p "$port" -t ed25519 -- "${to#*@}" 2>/dev/null | grep -v '^#')
+  [ -n "$hosts" ] || hosts=$(ssh-keyscan -T 10 -p "$port" -- "${to#*@}" 2>/dev/null | grep -v '^#')
+  [ -n "$hosts" ] || die "${to#*@} does not answer SSH on port $port"
+  printf '%s\n' "$hosts" > "$new/known_hosts"
+  fp=$(ssh-keygen -l -f "$new/known_hosts") || die "its host key cannot be read"
+  echo "   ${to#*@} shows this host key:"; printf '%s\n' "$fp" | sed 's/^/     /'
+  echo "   Compare it there: ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub"
+  ask "   Is it the same?" || die "stopped; nothing was changed"
+
+  echo; echo "2. What to do there"
+  echo "   Copy $RECEIVER to /usr/local/bin/ on that machine (mode 755)."
+  echo "   Put this line in ~/.ssh/authorized_keys of ${to%@*} (one line; change the last path to the folder for the copies):"
+  echo; echo "restrict,command=\"/usr/local/bin/aiws-offsite-receive /srv/aidevhub-copies\" $(cat "$new/id_ed25519.pub")"; echo
+  TO=$to; ssh_opts "$new" "$port"
+  while :; do
+    printf '   Press Enter when it is done (or type q to stop): '; read -r again || again=q
+    [ "$again" != q ] || die "stopped; nothing was changed"
+    if out=$(far list 2>&1 </dev/null); then echo "   It answers."; break; fi
+    echo "   It does not work yet: $(printf '%s' "$out" | tail -n 1 | tr -cd '[:print:]')"
+  done
+
+  echo; echo "3. The recovery key"
+  if [ -n "$recipient" ]; then echo "   Your own key is used: $recipient"
+  else
+    # The key lives in this shell's memory only: read from a pipe, shown by the shell itself, never given to a program.
+    key=$(age-keygen 2>/dev/null) || die "no key could be made"
+    [[ $key =~ (age1[02-9ac-hj-np-z]{58}) ]] && recipient=${BASH_REMATCH[1]}
+    [[ $key =~ (AGE-SECRET-KEY-1[0-9A-Z]{58}) ]] && key=${BASH_REMATCH[1]} || die "no key could be made"
+    [ -n "$recipient" ] || die "no key could be made"
+    { printf '   This is the only key that opens the copies. It is shown once and is not kept on this server.\n'
+      printf '   Keep it in your password manager or on paper, not on this server and not beside the copies.\n\n     %s\n\n' "$key"; } > /dev/tty
+    for i in 1 2 3; do
+      printf '   Its last 6 characters, from where you kept it: '; read -r again || again=
+      if [ "${again^^}" = "${key: -6}" ]; then again=ok; break; fi
+      echo "   That is not it."
+    done
+    key=
+    [ "$again" = ok ] || die "stopped; nothing was changed. The key shown is of no use; the next setup makes a new one"
+    echo "   Good. Now clear this window, so the key does not stay in it."
+  fi
+  # Object names depend on this secret. With another recovery key they must change: what is there was made for the old key.
+  if [ -f "$CONF/name-key" ] && [ "$(cat "$CONF/recipient" 2>/dev/null)" = "$recipient" ]; then cp -p "$CONF/name-key" "$new/name-key"
+  else head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' > "$new/name-key"; fi
+  [ "$(stat -c %s "$new/name-key" 2>/dev/null)" = 64 ] && printf '%s\n' "$recipient" > "$new/recipient" &&
+    printf 'TO=%s\nPORT=%s\n' "$to" "$port" > "$new/config" && echo test | age -R "$new/recipient" >/dev/null || die "the settings could not be written"
+  if [ -d "$CONF" ]; then rm -rf --one-file-system -- "$CONF.old"; mv -T "$CONF" "$CONF.old" || die "the earlier settings could not be replaced"; fi
+  mv -T "$new" "$CONF" || { [ ! -d "$CONF.old" ] || mv -T "$CONF.old" "$CONF"; die "the settings could not be put in place"; }
+  rm -rf --one-file-system -- "$CONF.old"
+  put_json "$STATUS" "$(jq -cn --arg to "${to#*@}" '{version: 1, configured: true, to: $to, last: null, lastGood: null, running: false}')"
+  echo; echo "Set up. A copy is sent after every nightly backup. To send one now: aiws-offsite run"
+}
+
+# --- run ---
+sent=0
+send() { # NAME FILE: encrypted on the way, nothing in between on the disk
+  { age -R "$CONF/recipient" < "$2" | tee /dev/fd/3 | sha256sum > "$T/sum"; echo "${PIPESTATUS[*]}" > "$T/rc"; } 3>&1 | far put "$1" || return 1
+  [ "$(cat "$T/rc")" = "0 0 0" ] && read -r sum _ < "$T/sum" && [[ $sum =~ ^[0-9a-f]{64}$ ]] && far keep "$1" "$sum" </dev/null
+}
+object_name() { # SHA256 -> o-<hmac>.age. The secret is read from its file, never an argument.
+  local h; h=$(perl -MDigest::SHA=hmac_sha256_hex -e 'open(my $f, "<", $ARGV[0]) or exit 1; my $k = <$f>; length($k // "") == 64 or exit 1; print hmac_sha256_hex($ARGV[1], pack("H*", $k))' "$CONF/name-key" "$1") && echo "o-$h.age"
+}
+cmd_run() {
+  [ $# -eq 0 ] || usage
+  if ! load_conf; then
+    [ ! -e "$STATUS" ] || put_json "$STATUS" '{"version":1,"configured":false,"to":"","last":null,"lastGood":null,"running":false}'
+    echo "no copy on another machine is set up (aiws-offsite setup)"; return 0
+  fi
+  take_lock aiws-offsite || die "a copy is being sent already"
+  # Not local: the EXIT trap uses them after this function has returned.
+  day=null; to=${TO#*@}; finished=no
+  last=$(get_json "$STATUS" .last); good=$(get_json "$STATUS" .lastGood)
+  status() { put_json "$STATUS" "$(jq -cn --arg to "$to" --argjson l "$1" --argjson g "$good" --argjson r "$2" '{version: 1, configured: true, to: $to, last: $l, lastGood: $g, running: $r}')"; }
+  result() { jq -cn --argjson d "$day" --arg f "$(now)" --argjson ok "$1" --argjson b "$sent" --arg m "$2" '{day: $d, finished: $f, ok: $ok, sentBytes: $b} + (if $m == "" then {} else {message: $m} end)'; }
+  give_up() { finished=yes; status "$(result false "$1")" false; die "$1"; }
+  trap '[ "$finished" = yes ] || status "$(result false "Sending was interrupted.")" false; rm -rf --one-file-system -- "$T" "${CLEAN[@]}"' EXIT
+  status "$last" true
+
+  # Hard links of the day, so a backup that starts meanwhile cannot take it away. The lock is held only for that.
+  local d s=$DEST/.sending fd i name stamp
+  exec {fd}>"$LOCKS/aiws-backup.lock" && flock -w 60 "$fd" || give_up "A backup is running; the copy is sent after the next one."
+  d=$(newest_good "$DEST") || give_up "There is no good backup to send."
+  day="\"$d\""
+  rm -rf --one-file-system -- "$s"; CLEAN+=("$s")
+  cp -al "$DEST/$d" "$s" || give_up "The backup could not be read."
+  exec {fd}>&-
+
+  read_parts "$s" || give_up "The backup could not be read."
+  local names=() need=()
+  for i in "${!P_TAB[@]}"; do
+    name=$(object_name "${P_SHA[i]}") && [[ $name =~ $OBJECT_RE ]] || give_up "The settings are damaged; set the copy up again."
+    names+=("$name")
+  done
+  printf '%s\n' "${names[@]}" | sort -u > "$T/names"
+  far have < "$T/names" > "$T/have" || give_up "The other machine could not be reached."
+  for i in "${!names[@]}"; do
+    name=${names[i]}
+    if grep -qxF "$name" "$T/have"; then continue; fi
+    # Only what is still what was checked.
+    [ "$(sha256sum < "$s/${P_TAB[i]}/${P_FILE[i]}")" = "${P_SHA[i]}  -" ] || give_up "The backup on this server is damaged; nothing more was sent."
+    send "$name" "$s/${P_TAB[i]}/${P_FILE[i]}" || give_up "A part could not be sent, or did not arrive whole."
+    echo "$name" >> "$T/have"   # two equal parts are one object
+    sent=$((sent + $(stat -c %s "$s/${P_TAB[i]}/${P_FILE[i]}")))
+  done
+  # The list, last: a day counts there only when all of it is there.
+  jq -c --args '.parts |= [to_entries[] | .value + {object: $ARGS.positional[.key]}]' "${names[@]}" < "$s/manifest.json" > "$T/snapshot" || give_up "The list could not be made."
+  stamp=$(date +%H%M%S)
+  send "s-$d-$stamp.age" "$T/snapshot" || give_up "The list could not be sent."
+  far 'done' </dev/null || give_up "The other machine could not tidy up."
+  finished=yes
+  good=$(jq -cn --arg d "$d" --arg f "$(now)" '{day: $d, finished: $f}')
+  status "$(result true "")" false
+  echo "aiws-offsite: the backup of $d is on $to ($(human "$sent") sent, $(wc -l < "$T/names") part(s) in all)"
+}
+
+cmd_status() {
+  if ! load_conf; then echo "no copy on another machine is set up (aiws-offsite setup)"; return 0; fi
+  echo "copies go to $TO, port $PORT"
+  jq -r '"last run:  \(.last | if . == null then "none yet" else "\(.finished), backup of \(.day // "no day"), " + (if .ok then "good, \(.sentBytes) bytes sent" else "FAILED: \(.message)" end) end)",
+    "last good: \(.lastGood | if . == null then "none yet" else "\(.finished), backup of \(.day)" end)", (if .running then "a copy is being sent now" else empty end)' "$STATUS" 2>/dev/null
+  local l
+  if l=$(far list </dev/null 2>/dev/null); then echo "it answers, and has $(grep -c '^s-' <<<"$l") day(s)"; else echo "it does not answer now"; return 1; fi
+}
+
+# --- fetch ---
+cmd_fetch() {
+  local keyfile= from=ssh into= want= key= names snap i o tmp d re
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --key|--from|--into) [ $# -ge 2 ] || usage; case "$1" in --key) keyfile=$2 ;; --from) from=$2 ;; --into) into=$2 ;; esac; shift 2 ;;
+      -*) usage ;;
+      *) [ -z "$want" ] || usage; want=$1; shift ;;
+    esac
+  done
+  [ -n "$keyfile" ] || usage
+  [ -z "$want" ] || is_day "$want" || die "\"$want\" is not a day like 2026-12-23"
+  command -v age >/dev/null || die "age is missing (apt install age)"
+  if [ "$from" = ssh ]; then load_conf || die "no copy is set up here: give --from the folder with the copies"
+  else from=$(realpath -e -- "$from" 2>/dev/null) && [ -d "$from" ] || die "there is no such folder"; fi
+  into=$(realpath -m -- "${into:-$DEST-fetched}")
+  if [ "$keyfile" = - ]; then printf 'The recovery key (it is not shown or kept): ' >&2; read -rs key || true; echo >&2; [[ $key =~ ^AGE-SECRET-KEY-1[0-9A-Z]{58}$ ]] || die "that is not a recovery key"
+  else keyfile=$(realpath -e -- "$keyfile" 2>/dev/null) || die "there is no such key file"; fi
+  get() { if [ "$from" = ssh ]; then far get "$1" </dev/null; else cat -- "$from/$1"; fi; }
+  # With "-" the key goes through a pipe the shell writes itself.
+  open() { if [ "$keyfile" = - ]; then age -d -i <(printf '%s\n' "$key"); else age -d -i "$keyfile"; fi; }
+  if [ "$from" = ssh ]; then names=$(far list </dev/null); else names=$(ls "$from"); fi || die "the copies cannot be listed"
+  re='[0-9]{4}-[0-9]{2}-[0-9]{2}'; [ -z "$want" ] || re=$want
+  snap=$(grep -E "^s-$re-[0-9]{6}\.age\$" <<<"$names" | sort | tail -1)
+  [ -n "$snap" ] || die "there is no copy${want:+ of $want}"
+  get "$snap" | open > "$T/manifest.json" || die "the list of $snap cannot be opened: is it the right key?"
+  manifest_ok "$T" && d=$(jq -r .day "$T/manifest.json") && is_day "$d" && [[ $snap == "s-$d-"* ]] || die "the list in $snap is damaged"
+  [ ! -e "$into/$d" ] || die "$into/$d is there already"
+  tmp=$into/.partial-$d
+  install -d -m 0700 "$into" && rm -rf --one-file-system -- "$tmp" && install -d -m 0700 "$tmp" || die "$into cannot be written"
+  CLEAN+=("$tmp")
+  read_parts "$T" && mapfile -t names < <(jq -r '.parts[] | .object // "" | tostring' "$T/manifest.json") && [ ${#names[@]} = ${#P_TAB[@]} ] || die "the list in $snap is damaged"
+  for i in "${!P_TAB[@]}"; do
+    o=${names[i]}
+    [[ $o =~ $OBJECT_RE ]] && [ -n "${P_FILE[i]}" ] || die "the list in $snap is damaged"
+    mkdir -p "$(dirname "$tmp/${P_TAB[i]}/${P_FILE[i]}")" && get "$o" | open > "$tmp/${P_TAB[i]}/${P_FILE[i]}" || die "a part is missing or cannot be opened (${P_TAB[i]})"
+    [ "$(sha256sum < "$tmp/${P_TAB[i]}/${P_FILE[i]}")" = "${P_SHA[i]}  -" ] || die "a part is not what was sent (${P_TAB[i]})"
+  done
+  cp "$T/manifest.json" "$tmp/manifest.json" && mv -T "$tmp" "$into/$d" || die "$into cannot be written"
+  echo "The backup of $d is in $into/$d, decrypted. Now:"
+  echo "  aiws-restore --dir $into test $d"
+  echo "  aiws-restore --dir $into tab ID $d"
+  echo "Delete $into when you are done."
+}
+
+case "$cmd" in
+  setup) cmd_setup "$@" ;;
+  run) cmd_run "$@" ;;
+  status) [ $# -eq 0 ] || usage; cmd_status ;;
+  fetch) cmd_fetch "$@" ;;
+  *) usage ;;
+esac
