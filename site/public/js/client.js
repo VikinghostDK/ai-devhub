@@ -51,6 +51,7 @@ export function createClient(env = {}) {
     signins: {},            // per AI of this tab: the SignIn (contract.ts) running or just ended; never anything typed
     roles: [],              // Role[] of this tab (team mode): the seven built-ins, then the person's own
     teams: [],              // Team[] saved in this tab
+    server: null,           // { status, error }: how the server is doing, as last asked (GET /api/account/server)
   };
   const listeners = new Set();
   let es = null, retryTimer = null, retries = 0, searchTimer = null, generation = 0;
@@ -241,6 +242,7 @@ export function createClient(env = {}) {
       changed();
       pollActivity();
       planStateRefresh();
+      watchServer();
       const first = s.categories.some((c) => c.id === category) ? category : s.categories[0]?.id;
       await selectCategory(first);
       if (conversationId) await openConversation(conversationId);
@@ -400,6 +402,32 @@ export function createClient(env = {}) {
   const totpConfirm = (code) => api('POST', '/api/account/totp/confirm', { code: String(code ?? '').trim() });
   const totpOff = ({ password } = {}) => api('DELETE', '/api/account/totp', { password: String(password ?? '') });
   const reauth = ({ password } = {}) => api('POST', '/api/account/reauth', { password: String(password ?? '') });
+  // How the server is doing: { status: the server's document or null, error: { code, message } or null }. It never
+  // throws and never shows a message by itself: an older or half-installed server may have no status helper.
+  // An install asks for a recent password (403 reauth_required), as removing a tab does.
+  let serverAsking = null, serverTimer = null;
+  function serverStatus() {
+    return serverAsking ||= (async () => {
+      try { state.server = { status: await api('GET', '/api/account/server', undefined, { timeoutMs: 30_000 }), error: null }; }
+      catch (e) { state.server = { status: e.code === 'ops_unavailable' ? null : state.server?.status || null, error: { code: e.code, message: e.message } }; }
+      serverAsking = null;
+      changed();
+      return state.server;
+    })();
+  }
+  const serverBackup = () => api('POST', '/api/account/server/backup', {});
+  const serverTool = (id) => api('POST', '/api/account/server/tools/' + enc(id), {});
+  /** Once after signing in, then every hour, for the dot on the account button. */
+  function watchServer(wait = 1500) {
+    if (!pollTimers) return;
+    if (serverTimer) pollTimers.clearTimeout(serverTimer);
+    serverTimer = pollTimers.setTimeout(async () => {
+      serverTimer = null;
+      if (state.signedOut) return;
+      if (!state.reauth) await serverStatus();
+      watchServer(3600_000);
+    }, wait);
+  }
   async function signOutAll() {
     const r = await api('POST', '/api/account/signout-all', {});
     closeStream();
@@ -1120,7 +1148,7 @@ export function createClient(env = {}) {
     updateConversation, deleteConversation, send, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, removeAttachment, fileUrl, dismissError, signOut,
     // tabs, the account, the AIs' own sign-in
     addTab, updateTab, orderTabs, removeTab, reloadTabs,
-    account, changePassword, totpStart, totpConfirm, totpOff, reauth, signOutAll,
+    account, changePassword, totpStart, totpConfirm, totpOff, reauth, signOutAll, serverStatus, serverBackup, serverTool,
     signIn, signInInput, signInCancel, signOutAi, watchSignIns,
     // staying signed in, drafts
     saveDraft, draft, noteTyping() { lastTyping = now(); }, addBusyCheck(f) { busyChecks.add(f); return () => busyChecks.delete(f); },

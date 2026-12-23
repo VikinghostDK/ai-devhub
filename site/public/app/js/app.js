@@ -4,7 +4,7 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod, workspaceMod, workspaceViewMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod, workspaceMod, workspaceViewMod, serverStatusMod, serverViewMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
@@ -14,6 +14,7 @@ const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod,
   load('/js/git.js'), load('/app/js/gitview.js'), load('/app/js/githubview.js'),
   load('/js/notices.js'),
   load('/js/workspace.js'), load('/app/js/workspaceview.js'),
+  load('/js/serverstatus.js'), load('/app/js/serverview.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -38,7 +39,7 @@ const mode = $('.mode select'), rooms = $('#rooms');
 const defaultPlaceholder = input.placeholder;
 
 const ctx = {
-  dom, client, fm, mcp, skills, memory: memoryMod, diff: diffMod, gitRules: gitMod, workspaceRules: workspaceMod, jobs: gitMod.createJobs(client),
+  dom, client, fm, mcp, skills, memory: memoryMod, diff: diffMod, gitRules: gitMod, workspaceRules: workspaceMod, serverStatus: serverStatusMod, jobs: gitMod.createJobs(client),
   renderMarkdown: clientMod.renderMarkdown, isInlineImage: clientMod.isInlineImage,
   previewKind: filesMod.previewKind, highlight: threadMod.highlight, createFileManager: filesMod.createFileManager,
   skillsState: () => skills.state,
@@ -84,6 +85,7 @@ ctx.git = gitViewMod.default(ctx);
 ctx.files = filesViewMod.default(ctx);
 ctx.tabs = () => [...client.state.categories].sort((a, b) => a.order - b.order);
 ctx.settings = settingsMod.default(ctx, qrMod, switchRoom);
+ctx.serverView = serverViewMod.default(ctx);
 ctx.github = githubViewMod.default(ctx);
 ctx.connections = connectionsMod.default(ctx, PROVIDERS, NAMES);
 ctx.workspace = workspaceViewMod.default(ctx);

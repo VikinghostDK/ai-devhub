@@ -1780,3 +1780,42 @@ nav .signal svg{width:15px;height:15px}
  .wsStage{min-height:150px}
  .wsLimits{padding-block:4px}
 }
+
+/* The Server page, and the dot on the account button. */
+#account{position:relative}
+#account[data-server]:after{content:'';position:absolute;top:8px;left:calc(50% + 9px);width:8px;height:8px;border-radius:50%;background:#ffca75;box-shadow:0 0 0 2px #09090a}
+#account[data-server=problem]:after{background:#ffac94}
+.serverPage ul{list-style:none;margin:0;padding:0}
+#settings .serverHead{display:flex;align-items:baseline;gap:9px;margin:0 0 4px;font-size:16px;font-weight:600;color:var(--ink)}
+.serverHead:before{content:'';flex:none;width:9px;height:9px;border-radius:50%;background:#77777f}
+.serverHead[data-level=ok]:before{background:#88d6bb}
+.serverHead[data-level=attention]:before{background:#ffca75}
+.serverHead[data-level=problem]:before{background:#ffac94}
+.serverNotes li{display:flex;gap:9px;padding:7px 0;line-height:1.5}
+.serverNotes li>span{min-width:0}
+.serverNotes svg{flex:none;margin-top:3px;color:#ffca75}
+.serverNotes [data-level=problem] svg{color:#ffac94}
+.serverPage section{border-top:1px solid var(--line);margin-top:18px;padding-top:15px}
+.serverPage h3{margin:0 0 6px;font-size:15px;font-weight:600}
+#settings .serverPage section p{margin:3px 0 0;font-size:13px}
+#settings .serverPage section>p:not(.muted,.serverSaid){color:var(--ink);font-size:14px}
+.serverPage section .settingsActions{margin-top:12px;justify-content:start}
+.serverRows li{padding:7px 0}
+.serverRows li>div{display:flex;justify-content:space-between;gap:12px}
+#settings .serverRows strong{font-weight:500;min-width:0}
+.serverRows button{margin-top:8px}
+.serverState{flex:none;color:var(--muted);font-size:13px;line-height:1.5}
+.serverState:is([data-state=old],[data-state=missing],[data-state="not answering"]){color:#ffca75}
+.serverState:is([data-state=failed],[data-state=stopped]){color:#ffac94}
+#settings .serverPage .serverSaid{color:var(--accent);margin-top:9px}
+#settings .serverPage .serverSaid.bad{color:#ffac94}
+.serverSaid:empty{display:none}
+.serverPage [aria-disabled=true]{opacity:.55;cursor:default}
+.serverFacts{margin:0}
+.serverFacts div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;padding:5px 0}
+.serverFacts dt{color:var(--muted)}
+.serverFacts dd{margin:0;text-align:right}
+@media(max-width:650px),(max-height:540px),(pointer:coarse){
+ .serverPage :is(.secondary,summary),#settings:has(.serverPage) .settingsBack{min-height:44px;align-content:center}
+ #settings:has(.serverPage) .dismiss{width:44px;height:44px;top:6px;right:6px}
+}
