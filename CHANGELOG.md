@@ -3,7 +3,7 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.3.0
 
 - ChatGPT notices and questions now appear in the conversation even when they arrive without streamed text.
 - Fixed a Team and Lead mode issue where Stop left a chat busy if the lead stopped before a helper.
