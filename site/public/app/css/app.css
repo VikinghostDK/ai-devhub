@@ -1386,6 +1386,7 @@ nav .signal svg{width:15px;height:15px}
 .changeType[data-status=conflict]{color:#e5c48c}
 #gitDialog>.changesBody:has(>.gitPanel:not([hidden])){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .gitPanel{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:var(--bg)}
+.gitSensitive{flex:none;display:inline-flex;color:#e5c48c}
 .gitFoot p{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px}
 .gitFoot .changesWarn{align-items:start}
 .gitFoot .changesWarn svg{margin-top:2px}

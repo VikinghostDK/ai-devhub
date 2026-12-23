@@ -213,6 +213,22 @@ test('commit: exactly the selected files with the stamp that was shown, once; na
   assert.equal(p.busy(), false);
 });
 
+test('commit: a file that may hold passwords is left out until it is ticked itself', async () => {
+  const p = await setup(git({ files: [file('.env', { status: 'added', sensitive: true }), file('a.js', { sensitive: false })] }), { 'POST /projects/Harbor/git/commit': () => refusal(409, 'stale', 'x') });
+  await p.show();
+  const [env] = p.box.querySelectorAll('.gitCheck input'), all = p.box.querySelector('.gitAll input');
+  assert.equal(env.checked, false);
+  assert.ok(p.button('Commit 1 file'));
+  assert.match(p.box.querySelector('.gitFoot').textContent, /1 file may hold passwords or keys and is not selected/);
+  all.checked = true;
+  all.fire('change');
+  assert.equal(env.checked, false, 'selecting everything leaves it out too');
+  env.checked = true;
+  env.fire('change');
+  assert.match(p.box.querySelector('.gitFoot').textContent, /1 selected file may hold passwords or keys/);
+  assert.ok(p.button('Commit 2 files'));
+});
+
 test('commit: a refusal keeps the message, also after closing; the project is read again, the write is not repeated', async () => {
   for (const [error, words] of [[refusal(409, 'stale'), /changed since it was read/], [refusal(0, 'network'), /unknown whether the commit was made/], [refusal(409, 'busy', 'An AI is working.'), /An AI is working/]]) {
     const p = await setup(git({ files: [file('a')] }), { 'POST /projects/Harbor/git/commit': error });
@@ -259,6 +275,24 @@ test('push: asks first with repository and branch, warns on the default branch, 
   await settle();
   assert.deepEqual(p.posts().map((c) => c.body), [{ remote: 'example/harbor', branch: 'main', sha: head.sha }]);
   assert.match(p.foot(), /Pushed to example\/harbor · main/);
+});
+
+test('push: its result and the next step come together, never an offer to push again', async () => {
+  let state = git({ upstream: false, ahead: null, behind: null }), release;
+  const p = await setup(state, { 'GET /projects/Harbor/git': async () => { if (release !== undefined) await new Promise((r) => { release = r; }); return state; },
+    'POST /projects/Harbor/git/push': { id: 'j1', state: 'running', message: null } });
+  await p.show();
+  await p.click('Push to example/harbor · feature/a');
+  release = null;
+  state = git();
+  p.button('Push').fire('click');
+  while (!release) await settle();
+  assert.match(p.text(), /Pushing to/);
+  assert.ok(!p.button('Push to example/harbor · feature/a'));
+  release();
+  await settle();
+  assert.match(p.text(), /Pushed to example\/harbor/);
+  assert.ok(p.button('Create pull request'));
 });
 
 test('push: the question goes away when the commit it named is no longer the newest', async () => {

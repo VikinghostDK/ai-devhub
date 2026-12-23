@@ -87,6 +87,16 @@ or SSH agent. HTTP MCP servers are called as they are configured. Imported skill
 
 Only use MCP servers and skills from sources you trust.
 
+## Git and GitHub
+
+- Git in a project runs in a box without network access that shows only the project. The project's own Git settings, hooks
+  and filters never run programs. A repository whose data lies outside the project folder is refused.
+- Clone, push and pull run in a separate box, from a clean repository the runner makes, to an address on github.com. The
+  token check and pull requests use api.github.com. Redirects are refused and nothing is ever force-pushed.
+- The GitHub token is stored per tab in `data/github.json`, readable by that tab's system user and by root. It is not
+  encrypted. It is never shown again, given to an AI or MCP server, written to a project, or included in the backup.
+- Use a fine-grained token limited to the repositories you need, with an expiry date.
+
 ## The root helpers
 
 Two root helpers change system state on request, both started by systemd on demand (one short-lived process per

@@ -4,7 +4,7 @@
 
 export const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new';
 
-const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})', NAME = '[A-Za-z0-9._-]{1,100}';
+const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})', NAME = '[A-Za-z0-9._-]{1,100}';
 const REPO = new RegExp(`^${OWNER}/${NAME}$`);
 
 /** The text when it is a plain "owner/name", else null. */

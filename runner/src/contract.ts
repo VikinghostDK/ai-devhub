@@ -218,6 +218,7 @@ export interface GitFile {
   path: string; from: string | null;                    // from: the earlier name of a renamed file
   status: 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict';
   additions: number | null; deletions: number | null; binary: boolean;
+  sensitive: boolean;               // its name usually holds passwords or keys
 }
 export interface GitState {
   repository: boolean; problem: string | null;          // repository false with a problem: there is one, but it is not used here, and why.

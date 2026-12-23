@@ -3,6 +3,14 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.5.0
+
+- Clone a GitHub repository into a project. Public repositories need no sign-in.
+- Added a Git dialog for each project: changed files line by line, branches, commits, push, update and pull requests.
+- Commit, push and pull request are separate steps. A push names the repository and branch and asks first.
+- Files whose names suggest passwords or keys are left out of a commit until you select them.
+- Each tab has its own GitHub connection. The AIs never see the token, and the nightly backup leaves it out.
+
 ## 1.4.0
 
 - Added project memory for instructions, decisions and notes shared across conversations and AI providers.

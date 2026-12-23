@@ -10,7 +10,7 @@ export function createGit(log) {
   const sha = () => crypto.randomBytes(20).toString('hex');
   const json = (res, status, body) => { const t = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(t) }); res.end(t); return true; };
   const fail = (res, status, code, message) => json(res, status, { error: { code, message } });
-  const file = (path, status, additions, deletions, from = null) => ({ path, from, status, additions, deletions, binary: false });
+  const file = (path, status, additions, deletions, from = null) => ({ path, from, status, additions, deletions, binary: false, sensitive: false });
   const repo = (name) => {
     if (!repos.has(name)) {
       repos.set(name, { repository: true, problem: null, branch: 'main', head: { sha: sha(), subject: 'First commit', at: 1_760_000_000_000 }, remote: 'octo/app', upstream: true, ahead: 0, behind: 0,

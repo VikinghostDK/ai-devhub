@@ -97,6 +97,9 @@ describe('state and diff', { skip }, () => {
       'added staged.txt', 'deleted b.txt', 'modified a.txt', 'renamed dir/c.txt > moved.txt'].sort());
     const f = (p: string) => s.files.find((y) => y.path === p)!;
     assert.deepEqual([f('a.txt').additions, f('a.txt').deletions, f('pic').binary, f('-rf').additions], [1, 0, true, 1]);
+    x.put('.env', 'A=1\n');
+    assert.deepEqual((await x.state()).files.filter((y) => y.sensitive).map((y) => y.path), ['.env']);
+    unlinkSync(join(x.dir, '.env'));
     assert.deepEqual(await x.diff('a.txt'), { file: f('a.txt'), before: 'one\n', after: 'one\nmore\n' });
     assert.deepEqual([(await x.diff('b.txt')).before, (await x.diff('b.txt')).after], ['two\n', null]);
     assert.equal((await x.diff('moved.txt')).before, 'three\nfour\nfive\nsix\n');

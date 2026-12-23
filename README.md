@@ -33,7 +33,7 @@ and track which agent is waiting for approval.
 
 - **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
 - **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
-- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
+- **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Git and GitHub](#git-and-github) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
 - **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
 - **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
@@ -267,6 +267,31 @@ Undo is not a backup, and it does not use Git or create commits. Know what it le
 Earlier versions of your files are kept in the tab's database, so they are in its backups too. The newest 50 reviews
 per conversation are kept, for up to 90 days and 128 MB per tab. Deleting a conversation deletes its reviews.
 
+## Git and GitHub
+
+Clone a repository from GitHub into a project, let the AIs work in it, then branch, commit, push and open a pull
+request from the page. You do each of these yourself. The AIs get no token and cannot push through it.
+
+![The Git dialog with changed files, a line-by-line comparison and a commit message](docs/screenshots/git.png)
+
+**Start.** Open **Files** and choose **Clone from GitHub**. Public repositories work right away. For private ones, and to
+push, open **AI connections**, choose **GitHub**, and paste a fine-grained token limited to the repositories you need, with
+*Contents* and *Pull requests* set to read and write. Each tab has its own connection.
+
+**Work.** The branch button beside **Memory** opens the Git dialog. Pick the files, write a message and commit. Commit,
+push and pull request are separate steps. A push names the repository and branch and asks first, and it warns when the
+branch is the default one. Files whose names suggest passwords or keys are not selected until you tick them.
+
+**Update from GitHub** only moves a branch forward. When both sides have new commits, nothing is changed: push
+yours on a new branch, or ask an AI to bring them together.
+
+What it does not do:
+
+- It never force-pushes, rewrites history, deletes branches or discards uncommitted work.
+- It works with github.com only. Submodules and Git LFS files are not fetched.
+- A clone can be at most a 2 GB download, 200,000 files and 4 GB unpacked.
+- The token is not in the nightly backup. After a restore, connect GitHub again.
+
 ## Files and projects
 
 Paste screenshots into the message box to compare them or ask a question. PNG, JPEG, GIF, WebP and AVIF
@@ -352,6 +377,7 @@ Without the option, Blender and the Craft apps are listed as "Not installed on t
 - **Projects and files**: a project is a folder the conversations can share. Browse, upload (up to 2 GB per
   file, in pieces), search, edit text files, view PDFs and images, move things to a trash, restore them, and
   download folders as zip files.
+- **Git and GitHub**: clone, branch, commit, push and open pull requests from the page. See [Git and GitHub](#git-and-github).
 - **Servers over SSH**: an AI can connect to servers you add, with a key that never enters the AI's box.
 - **MCP servers**: add tools by command or by URL, import the usual `mcpServers` JSON, or search the public MCP
   registry. Each server is checked before it is used.
@@ -430,8 +456,8 @@ the page shows any failed update. `server/update-cli.sh rollback <name>` switche
 ## Backup
 
 Every night at 03:30, `aiws-backup` copies each tab's data to `/var/backups/aiws/<date>/`: the SQLite data as SQL dumps,
-the conversations' folders and the projects. The sign-in logins and the keyring are not included, so after a restore you sign
-the AIs in again. Seven nights are kept, and nothing is written when less than 5 GB would stay free.
+the conversations' folders and the projects. The sign-in logins, the keyring and the GitHub tokens are not included, so after a
+restore you sign the AIs in and connect GitHub again. Seven nights are kept, and nothing is written when less than 5 GB would stay free.
 
 The backup is a set of plain files, readable by root only. It is not encrypted and it is on the same server. Copy it to a
 place you control if you need a backup that survives the server. The restore steps are in

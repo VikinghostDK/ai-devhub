@@ -27,7 +27,7 @@ export default function gitView(ctx) {
   const entry = (p) => { if (!entries.has(p)) entries.set(p, { state: null, gone: false, error: null, loading: false, turn: 0 }); return entries.get(p); };
   function draft(p) {
     const k = keyOf(p);
-    if (!drafts.has(k)) drafts.set(k, { message: '', skipped: new Set(), pulls: new Map(), made: new Map() });
+    if (!drafts.has(k)) drafts.set(k, { message: '', skipped: new Set(), allowed: new Set(), pulls: new Map(), made: new Map() });
     return drafts.get(k);
   }
 
@@ -147,7 +147,9 @@ export default function gitView(ctx) {
   const say = (text) => { live.textContent = text || ''; };
   const holdFocus = () => { if (view && !box.contains(document.activeElement)) title.focus(); };
   const stateOf = () => (view && entries.get(view.project)?.state) || null;
-  const chosen = () => { const skip = draft(view.project).skipped; return (stateOf()?.files || []).filter((f) => f.status !== 'conflict' && !skip.has(f.path)); };
+  // A file whose name usually holds passwords or keys is only taken when the person ticks it.
+  const taken = (f) => { const d = draft(view.project); return f.status !== 'conflict' && !d.skipped.has(f.path) && (!f.sensitive || d.allowed.has(f.path)); };
+  const chosen = () => (stateOf()?.files || []).filter(taken);
   const fileOf = () => stateOf()?.files.find((f) => f.path === view.path) || null;
   const busy = () => !!stateOf()?.busy || writing.has(view.project);
   const acting = () => running.get(keyOf(view.project));
@@ -273,7 +275,7 @@ export default function gitView(ctx) {
   }
 
   function drawFiles() {
-    const s = stateOf(), skip = draft(view.project).skipped;
+    const s = stateOf();
     const key = JSON.stringify(s.files);
     if (key !== view.listKey) {
       view.listKey = key;
@@ -281,25 +283,25 @@ export default function gitView(ctx) {
       view.rows = new Map();
       fill(list, s.files.map((f) => {
         const check = h('input', { type: 'checkbox', disabled: f.status === 'conflict', 'aria-label': 'Commit ' + f.path, onchange: () => pick(f.path, check.checked) });
-        const show = h('button', { type: 'button', title: f.from ? `${f.path}, was ${f.from}` : f.path, onclick: () => choose(f.path) }, typeIcon(f), name(f.path), counts(f));
+        const show = h('button', { type: 'button', title: f.from ? `${f.path}, was ${f.from}` : f.path, onclick: () => choose(f.path) }, typeIcon(f), name(f.path), f.sensitive && h('span', { class: 'gitSensitive', title: 'May hold passwords or keys' }, icon('alert', 14), h('span', { class: 'visuallyHidden', text: 'May hold passwords or keys' })), counts(f));
         view.rows.set(f.path, { check, show });
         return h('li', {}, h('label', { class: 'gitCheck' }, check), show);
       }));
       if (had) (view.rows.get(had[0]) || view.rows.get(view.path))?.[had[1]].focus();
     }
-    const n = chosen().length, able = s.files.filter((f) => f.status !== 'conflict').length;
-    fill(picker, s.files.map((f) => h('option', { value: f.path, text: `${f.path} · ${labelOf(f)}${f.status !== 'conflict' && skip.has(f.path) ? ' · not selected' : ''}` })));
+    const n = chosen().length, plain = s.files.filter((f) => f.status !== 'conflict' && !f.sensitive), able = plain.length;
+    fill(picker, s.files.map((f) => h('option', { value: f.path, text: `${f.path} · ${labelOf(f)}${f.status !== 'conflict' && !taken(f) ? ' · not selected' : ''}` })));
     for (const f of s.files) {
       const { check, show } = view.rows.get(f.path);
-      check.checked = f.status !== 'conflict' && !skip.has(f.path);
+      check.checked = taken(f);
       show.setAttribute('aria-current', String(f.path === view.path));
     }
     const open_ = fileOf();
-    include.checked = !!open_ && open_.status !== 'conflict' && !skip.has(open_.path);
+    include.checked = !!open_ && taken(open_);
     include.disabled = !open_ || open_.status === 'conflict';
     if (view.path !== null) picker.value = view.path;
-    every.checked = able > 0 && n === able;
-    every.indeterminate = n > 0 && n < able;
+    every.checked = able > 0 && plain.every(taken);
+    every.indeterminate = n > 0 && !every.checked;
     every.disabled = !able;
     total.textContent = `${n} of ${plural(s.files.length, 'file')} selected`;
   }
@@ -311,13 +313,16 @@ export default function gitView(ctx) {
     drawFoot();
   }
   function pick(path, on) {
-    const { skipped } = draft(view.project);
-    if (on) skipped.delete(path); else skipped.add(path);
+    const { skipped, allowed } = draft(view.project);
+    if (on) { skipped.delete(path); allowed.add(path); } else { skipped.add(path); allowed.delete(path); }
     picked();
   }
   function pickAll(on) {
-    const { skipped } = draft(view.project);
-    for (const f of stateOf().files) if (on) skipped.delete(f.path); else skipped.add(f.path);
+    const { skipped, allowed } = draft(view.project);
+    for (const f of stateOf().files) {
+      if (on && !f.sensitive) skipped.delete(f.path);
+      if (!on) { skipped.add(f.path); allowed.delete(f.path); }
+    }
     picked();
   }
 
@@ -369,7 +374,7 @@ export default function gitView(ctx) {
     const s = stateOf(), n = chosen().length, act = acting(), step = nextStep(s, view.pull ? 0 : n);
     if (view.asking && (act || busy() || step !== 'push' || view.asking.sha !== s.head.sha || view.asking.branch !== s.branch || view.asking.remote !== s.remote)) view.asking = null;
     const made = s && draft(view.project).made.get(s.remote + '\n' + s.branch);
-    const key = JSON.stringify([step, s?.problem, n, act?.label, busy(), view.asking, !!view.pull, view.problem, view.done, ctx.github.state(), made, s && [s.branch, s.remote, s.ahead, s.upstream, s.head?.sha, s.defaultBranch, s.files.length]]);
+    const key = JSON.stringify([step, s?.problem, n, act?.label, busy(), view.asking, !!view.pull, view.problem, view.done, ctx.github.state(), made, s && [s.branch, s.remote, s.ahead, s.upstream, s.head?.sha, s.defaultBranch, s.files.length, s.files.filter((f) => f.sensitive).map(taken)]]);
     if (key === view.footKey) return;
     view.footKey = key;
     const focused = document.activeElement, had = foot.contains(focused), writes = focused === message;
@@ -401,11 +406,15 @@ export default function gitView(ctx) {
       const me = ctx.github.state(), nameless = !!me && (!me.name || !me.email);
       const hint = (words, action, go) => [h('span', { text: words }), h('button', { type: 'button', class: 'inlineLink', text: action, onclick: go })];
       const warn = busy() ? why() : '';
+      const risky = s.files.filter((f) => f.sensitive), inside = risky.filter(taken);
+      const care = risky.length > 0 && h('span', { class: 'changesWarn' }, icon('alert', 14), h('span', { text: inside.length
+        ? `${plural(inside.length, 'selected file')} may hold passwords or keys. A commit keeps them, also after you delete the file.`
+        : `${plural(risky.length, 'file')} may hold passwords or keys and ${risky.length === 1 ? 'is' : 'are'} not selected.` }));
       const more = warn ? h('span', { text: warn }) : nameless ? hint('Your commits have no name yet.', 'Add your name', () => ctx.github.open())
         : onDefault(s) ? hint(`You’re on ${s.branch}, the default branch.`, 'Use a new branch', () => openMenu(true))
           : s.ahead > 0 && repoName(s.remote) ? h('span', { text: `${plural(s.ahead, 'commit')} to push. Clear the selection to push first.` }) : null;
       fill(foot, h('div', { class: 'gitMessage' }, h('label', { for: 'gitMessage', text: 'Commit message' }), message),
-        h('p', { id: 'gitWhy' }, doneMark(), more),
+        h('p', { id: 'gitWhy' }, doneMark(), care, more),
         main('Commit ' + plural(n, 'file'), commit, 'primary', busy()));
     } else if (step === 'detached') fill(foot, text(doneMark(), 'No branch is open here. Make one to keep new commits.'), main('New branch', () => openMenu(true), 'primary', busy()));
     else if (step === 'empty') fill(foot, text('There are no commits yet.'));
@@ -420,7 +429,7 @@ export default function gitView(ctx) {
       fill(foot, text(doneMark(), made ? !view.done && h('span', { text: `You opened pull request #${made.number}.` }) : h('span', { text: offline() ? 'Connect GitHub to open a pull request.' : `${s.branch} is on GitHub.` })), update(),
         made ? href && h('a', { class: 'primary gitOut', href, target: '_blank', rel: 'noopener noreferrer' }, 'Open on GitHub', icon('arrow', 15))
           : offline() ? main('Connect GitHub', () => ctx.github.open()) : main('Create pull request', startPull));
-    } else fill(foot, text(doneMark(), h('span', { text: busy() ? why() : 'Everything is on GitHub.' })), update('secondary'));
+    } else fill(foot, text(doneMark(), h('span', { text: busy() ? why() : 'Your commits are on GitHub.' })), update('secondary'));
 
     if (writes && message.isConnected) message.focus();
     else if (had && !foot.contains(document.activeElement)) (view.main && !view.main.disabled ? view.main : title).focus();
@@ -458,6 +467,9 @@ export default function gitView(ctx) {
       else ended = !!r;
       if (!ended) throw Object.assign(new Error(lost), { unclear: true });
     } catch (e) { error = e; }
+    // After a push or an update the next step is only known once the project is read: until then it still runs.
+    const known = !error && kind === 'job' && entries === own;
+    if (known) await read(p);
     running.delete(k);
     const text = !error ? done(r) : error.status === 0 ? 'The connection was lost. ' + lost : error.code === 'signed_out' ? 'You’re signed out. ' + failed
       : error.code === 'stale' ? 'The project changed since it was read here, so nothing was done. Check it and try again.' : error.message || failed;
@@ -469,7 +481,7 @@ export default function gitView(ctx) {
     } else ctx.ui.toast((tab === room ? '' : roomName + ' · ') + p + ': ' + text);
     if (entries === own) {
       if (!error && kind === 'state') accept(p, r);
-      else { draw(); await read(p); }
+      else { draw(); if (!known) await read(p); }
       if (!error && ctx.inFiles()) void ctx.fm.refresh();
     }
     return error ? null : r;

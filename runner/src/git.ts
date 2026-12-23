@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import type { GitDiff, GitFile, GitState } from './contract.ts';
 import { ApiError } from './files.ts';
 import type { Dir, Files } from './files.ts';
+import { isSecretName } from './changes.ts';
 import { bwrapLauncher } from './sandbox.ts';
 import type { Bind } from './sandbox.ts';
 
@@ -148,6 +149,9 @@ const UNFINISHED: Record<string, string> = {
   MERGE_HEAD: 'A merge', CHERRY_PICK_HEAD: 'A cherry-pick', REVERT_HEAD: 'A revert', 'rebase-merge': 'A rebase', 'rebase-apply': 'A rebase',
 };
 
+// Whether a name usually holds passwords or keys, by the rules of the review: the page does not choose such a file by itself.
+export const isSensitive = (path: string) => path.split('/').some((n, i, all) => isSecretName(n, i < all.length - 1));
+
 export function parseState(buf: Buffer, web: string, limit = GIT_LIMITS.files): GitRead {
   const s = sections(buf);
   const text = (n: string) => { const x = s.get(n); return x && x.code === 0 ? x.data.toString('utf8').trim() : ''; };
@@ -210,7 +214,7 @@ export function parseState(buf: Buffer, web: string, limit = GIT_LIMITS.files): 
       if (m[3] !== ZERO) read.raw.get(path)!.oldOid = m[3];
       continue;
     }
-    files.set(path, { path, from: status === 'renamed' ? from ?? null : null, status, additions: null, deletions: null, binary: false });
+    files.set(path, { path, from: status === 'renamed' ? from ?? null : null, status, additions: null, deletions: null, binary: false, sensitive: status !== 'deleted' && isSensitive(path) });
     read.raw.set(path, { oldMode: m[1], newMode: m[2], oldOid: m[3], untracked: untracked.has(path) });
   }
   const counts = s.get('counts')?.code === 0 ? names(s.get('counts')!.data) : [];
