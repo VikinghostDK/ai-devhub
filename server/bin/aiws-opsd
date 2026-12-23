@@ -1,0 +1,453 @@
+#!/usr/bin/perl
+# aiws-opsd: the Server page's root helper. One request per connection on /run/aiws-ops.sock (aiws-ops.socket,
+# Accept=yes, root): one JSON line in, one JSON line out, then the connection closes.
+#
+#   {"op":"status"}               -> {"ok":true,"at":..,"installed":"..","level":"..","notes":[...],"server":{...},
+#                                     "tabs":[...],"services":[...],"tools":[...],"backup":..,"offsite":..,"upgrade":..}
+#   {"op":"backup"}               -> {"ok":true}   starts aiws-backup.service and does not wait for it
+#   {"op":"tool","id":"blender"}  -> {"ok":true}   starts aiws-tool@<id>.service; only the ids in %TOOL
+#   any refusal or failure        -> {"ok":false,"code":"..","message":"a plain sentence"}
+#
+# Every time in an answer is in seconds since 1970, or null.
+#
+# The peer's uid decides (the kernel's word, not the request's): only www-data (the site) and root are served.
+# This helper reads, and starts one of five fixed units; it writes nothing. No value from a request reaches a
+# program: the id is looked up in a fixed list. Every program is run with an argument list, never a shell, for
+# a few seconds at most and with a bounded answer.
+# What a tab's runner answers is untrusted: all runners are asked at once, for 2 s together, at most 64 KB each,
+# and only checked numbers, versions and yes/no go on. A runner's socket lies in a folder the tab owns, so
+# whoever listens there must be the tab's own user (or root). Status files are root's, and are still rebuilt
+# field by field.
+# What counts as a problem is decided in one place, notes_for(); the page only shows it.
+use strict;
+use warnings;
+use Socket;
+use Fcntl qw(:DEFAULT :mode F_GETFL F_SETFL);
+use POSIX ();
+use Time::HiRes qw(time);
+use Time::Local qw(timegm);
+use IO::Select;
+use IO::Handle;
+use JSON::PP;
+use B ();
+
+# Test overrides (set by the unit or a test, never by a request). ROOT goes before every path read here.
+my $ROOT = $ENV{AIWS_OPS_ROOT} // '';
+my $SYSTEMCTL = $ENV{AIWS_SYSTEMCTL} || 'systemctl';
+my $NFT = $ENV{AIWS_NFT} || 'nft';
+my $DF = $ENV{AIWS_DF} || 'df';
+my $UP = ($ENV{AIWS_USER_PREFIX} // '') =~ /\A[a-z][a-z0-9-]{0,7}\z/ ? $ENV{AIWS_USER_PREFIX} : 'ai-';
+my $ID_RE = qr/\A[a-z][a-z0-9-]{1,23}\z/;
+my $VERSION_RE = qr/\A[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}(?:[.-][0-9A-Za-z.-]{1,32})?\z/;
+my $GB = 1024 ** 3;
+my $HOUR = 3600;
+my %TOOL = map { $_ => "aiws-tool\@$_.service" } qw(programs blender craft documents);
+$ENV{PATH} = '/usr/sbin:/usr/bin:/sbin:/bin';
+$ENV{LC_ALL} = 'C';
+$SIG{PIPE} = 'IGNORE';
+umask 022;
+binmode STDOUT;
+
+my $J = JSON::PP->new->utf8(1)->canonical(1);
+my ($YES, $NO) = (JSON::PP::true, JSON::PP::false);
+sub reply { print STDOUT $J->encode($_[0]), "\n"; close STDOUT; POSIX::_exit(0) }
+sub refuse { reply({ ok => $NO, code => $_[0], message => $_[1] }) }
+
+# --- running programs: always an argument list, never a shell; killed when they take too long ---
+sub run {
+  my ($seconds, @cmd) = @_;
+  my $pid = open(my $fh, '-|') // return (0, '');
+  if ($pid == 0) {
+    open(STDIN, '<', '/dev/null');
+    open(STDERR, '>', '/dev/null');
+    { no warnings 'exec'; exec { $cmd[0] } @cmd; }
+    POSIX::_exit(127);
+  }
+  my ($out, $whole, $end, $sel) = ('', 0, time + $seconds, IO::Select->new($fh));
+  while (length($out) < 262144 && (my $left = $end - time) > 0) {
+    next unless $sel->can_read($left);
+    my $got = sysread($fh, $out, 65536, length $out);
+    unless ($got) { $whole = 1; last }
+  }
+  kill 'KILL', $pid unless $whole;
+  close $fh;
+  return ($whole && $? == 0 ? 1 : 0, $out);
+}
+
+my $who = 'unknown';
+sub note { run(2, 'logger', '-t', 'aiws-ops', '--', "$who: $_[0]") }
+
+# Who is asking.
+if (@ARGV && $ARGV[0] eq '--local') {
+  refuse('not_allowed', 'Only root may run this.') unless $< == 0;
+  $who = 'root (local)';
+} else {
+  my $cred = getsockopt(STDIN, SOL_SOCKET, SO_PEERCRED) or refuse('not_allowed', 'The caller could not be identified.');
+  my (undef, $uid) = unpack('l l l', $cred);
+  $who = getpwuid($uid) // "uid $uid";
+  my $www = getpwnam('www-data');
+  unless ($uid == 0 || (defined $www && $uid == $www)) {
+    note('refused: not allowed to ask');
+    refuse('not_allowed', 'Only the site and root may ask.');
+  }
+}
+
+# One line, at most 4 KB.
+my $line = '';
+{
+  local $SIG{ALRM} = sub { refuse('bad_request', 'The request did not arrive in time.') };
+  alarm 5;
+  while (length($line) <= 4096 && index($line, "\n") < 0) {
+    my $got = sysread(STDIN, my $buf, 4097 - length($line));
+    last unless $got;
+    $line .= $buf;
+  }
+  alarm 0;
+}
+refuse('bad_request', 'The request is too long.') if length($line) > 4096;
+$line =~ s/\n.*\z//s;
+refuse('bad_request', 'The request is empty.') if $line eq '';
+my $req = eval { $J->decode($line) };
+refuse('bad_request', 'The request is not a JSON object.') unless ref $req eq 'HASH';
+my $op = $req->{op};
+$op = '' unless defined $op && !ref $op;
+
+# --- reading ---
+sub read_file { # a plain file, never through a link; undef when it is missing or too large
+  my ($path, $max) = @_;
+  sysopen(my $fh, "$ROOT$path", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+  return undef unless S_ISREG((stat $fh)[2]);
+  my $text = '';
+  while (length($text) <= $max) { sysread($fh, $text, 65536, length $text) or last }
+  return length($text) > $max ? undef : $text;
+}
+sub read_json { my $t = read_file($_[0], 262144) // return undef; my $d = eval { $J->decode($t) }; ref $d eq 'HASH' ? $d : undef }
+sub mtime { my @st = stat("$ROOT$_[0]"); @st ? $st[9] : undef }
+
+# Values from a file or a runner: each comes out as what it should be, or as null.
+sub num { my ($v) = @_; defined $v && !ref $v && $v =~ /\A[0-9]{1,15}\z/ ? 0 + $v : undef }
+sub yes { JSON::PP::is_bool($_[0]) && $_[0] ? $YES : $NO }
+sub text {
+  my ($t, $max) = @_;
+  return undef if !defined $t || ref $t || !(B::svref_2object(\$t)->FLAGS & B::SVp_POK);
+  $t =~ s/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/ /g;
+  $t =~ s/\A | \z//g;
+  return $t eq '' ? undef : substr($t, 0, $max);
+}
+sub version { my ($v) = @_; defined $v && !ref $v && $v =~ $VERSION_RE ? "$v" : undef }
+sub day { my ($v) = @_; defined $v && !ref $v && $v =~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/ ? "$v" : undef }
+sub when { # seconds since 1970, or 2026-01-31T03:46:00Z (or with +02:00)
+  my ($v) = @_;
+  return undef if !defined $v || ref $v;
+  return 0 + $v if $v =~ /\A[0-9]{9,11}\z/;
+  $v =~ /\A([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(?:Z|([+-])([0-9]{2}):?([0-9]{2}))\z/ or return undef;
+  my $off = $7 ? ($7 eq '-' ? 1 : -1) * ($8 * 3600 + $9 * 60) : 0;
+  my $t = eval { timegm($6, $5, $4, $3, $2 - 1, $1) };
+  return defined $t ? $t + $off : undef;
+}
+
+# --- the tabs' runners: all asked at once, 2 s for all together ---
+sub ask_runners { # (id, ...) -> { id => { about => {...}|undef, activity => {...}|undef } }
+  my %got;
+  my (%by, $sel);
+  $sel = IO::Select->new;
+  for my $id (@_) {
+    my $path = "$ROOT/run/aiws/$id/http.sock";
+    my @st = lstat($path);
+    next unless @st && S_ISSOCK($st[2]);
+    my $owner = getpwnam("$UP$id");
+    for my $what (qw(about activity)) {
+      my $addr = eval { pack_sockaddr_un($path) } // next;
+      socket(my $s, AF_UNIX, SOCK_STREAM, 0) or next;
+      $s->blocking(0);
+      connect($s, $addr) or next;      # a full queue counts as no answer
+      my $cred = getsockopt($s, SOL_SOCKET, SO_PEERCRED) or next;
+      my (undef, $uid) = unpack('l l l', $cred);
+      next unless $uid == 0 || (defined $owner && $uid == $owner);
+      syswrite($s, "GET /$what HTTP/1.0\r\nHost: runner\r\nConnection: close\r\n\r\n") or next;
+      $by{ fileno $s } = { id => $id, what => $what, s => $s, text => '' };
+      $sel->add($s);
+    }
+  }
+  my $end = time + 2;
+  while ($sel->count && (my $left = $end - time) > 0) {
+    for my $s ($sel->can_read($left)) {
+      my $c = $by{ fileno $s };
+      my $n = sysread($s, $c->{text}, 16384, length $c->{text});
+      next if !defined $n && ($!{EAGAIN} || $!{EINTR});
+      next if $n && length($c->{text}) <= 65536;
+      $sel->remove($s);
+      next if $n || !defined $n;       # too long, or broken off
+      my ($head, $body) = split /\r\n\r\n/, $c->{text}, 2;
+      next unless defined $body && $head =~ m{\AHTTP/1\.[01] 200 };
+      my $d = eval { $J->decode($body) };
+      $got{ $c->{id} }{ $c->{what} } = $d if ref $d eq 'HASH';
+    }
+  }
+  return \%got;
+}
+
+# --- the units: one question for all of them ---
+sub units { # (unit, ...) -> { unit => { ActiveState => .., ... } }, or undef when systemd does not say
+  my ($ok, $out) = run(4, $SYSTEMCTL, 'show', '--timestamp=unix',
+    '--property=Id,LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestamp,MemoryMax,MemoryCurrent,TasksCurrent,ControlGroup', '--', @_);
+  return undef unless $ok;
+  my %u;
+  for my $block (split /\n\n+/, $out) {
+    my %p = $block =~ /^([A-Za-z]+)=(.*)$/mg;
+    $u{ $p{Id} } = \%p if defined $p{Id};
+  }
+  return \%u;
+}
+my %NONE = (LoadState => 'not-found', ActiveState => 'inactive', SubState => 'dead', UnitFileState => '');
+sub busy_unit { $_[0]{ActiveState} =~ /\A(?:active|activating|reloading|deactivating)\z/ ? 1 : 0 }
+# The memory a tab really holds: the kernel also counts files it keeps in memory and lets go when asked.
+sub memory_of {
+  my ($u) = @_;
+  my $now = num($u->{MemoryCurrent}) // return undef;
+  my $group = $u->{ControlGroup} // '';
+  return $now unless $group =~ m{\A(?:/[A-Za-z0-9\@:_.\\-]+)+\z} && $group !~ m{/\.\.?(?:/|\z)};
+  my $stat = read_file("/sys/fs/cgroup$group/memory.stat", 65536) // return $now;
+  $now -= $_ for $stat =~ /^(?:in)?active_file ([0-9]{1,15})$/mg;
+  return $now < 0 ? 0 : $now;
+}
+
+# --- what should be there on every install, in the page's words ---
+my @SERVICES = (
+  ['nginx', 'Web server', 'nginx.service'],
+  ['site', 'Site', 'php8.4-fpm.service'],
+  ['firewall', 'Firewall', 'aiws-firewall.service'],
+  ['tabs', 'Adding and removing tabs', 'aiws-tabs.socket'],
+  ['openings', 'Openings to your own network', 'aiws-allow.socket'],
+  ['backup', 'Nightly backup', 'aiws-backup.timer'],
+  ['updates', 'Nightly update of the AI programs', 'aiws-cli-update.timer'],
+  ['craft-updates', 'Nightly update of the Craft apps', 'aiws-craft-update.timer'],
+  ['sessions', 'Check of open sign-ins', 'aiws-recheck.timer'],
+);
+sub service_state {
+  my ($unit, $u) = @_;
+  return 'running' if $u->{ActiveState} =~ /\A(?:active|reloading|activating)\z/ && $u->{SubState} ne 'auto-restart';
+  return 'failed' if $u->{ActiveState} eq 'failed' || $u->{SubState} eq 'auto-restart';
+  # A part that was never installed, or was switched off on purpose, is off: no fault.
+  return 'off' if $u->{LoadState} ne 'loaded' || ($unit =~ /\.timer\z/ && $u->{UnitFileState} ne 'enabled');
+  return 'stopped';
+}
+
+# --- the tools ---
+my @PROGRAMS = (['claude', 'Claude Code'], ['codex', 'Codex'], ['agy', 'Antigravity']);
+my @DOCUMENT_PARTS = ( # name for people, one of these files
+  ['Python', '/usr/bin/python3'], ['Tesseract', '/usr/bin/tesseract'], ['Poppler', '/usr/bin/pdftotext'],
+  ['ImageMagick', '/usr/bin/magick', '/usr/bin/convert'], ['ripgrep', '/usr/bin/rg'], ['file', '/usr/bin/file'], ['unzip', '/usr/bin/unzip'],
+  map { [$_->[0], "/usr/lib/python3/dist-packages/$_->[1]"] } ['Pillow', 'PIL'], ['NumPy', 'numpy'], ['openpyxl', 'openpyxl'], ['python-docx', 'docx'], ['pypdf', 'pypdf']);
+sub there { my ($p) = @_; for (@$p[1 .. $#$p]) { return 1 if -e "$ROOT$_" } return 0 }
+sub tools {
+  my ($units) = @_;
+  my $cli = read_json('/var/lib/aiws/cli-status.json') // {};
+  my $done = read_json('/var/lib/aiws/tool-status.json') // {};
+  my $x86 = (POSIX::uname())[4] eq 'x86_64';
+  my (@out, @failed, @missing);
+
+  my @have;
+  for my $p (@PROGRAMS) {
+    my ($name, $title) = @$p;
+    unless (there([undef, "/usr/local/bin/$name", "/usr/bin/$name"])) { push @missing, $title; next }
+    my $e = ref $cli->{$name} eq 'HASH' ? $cli->{$name} : {};
+    my $v = version($e->{current});
+    push @have, $title . (defined $v ? " $v" : '');
+    push @failed, $title if (text($e->{result}, 20) // '') =~ /\A(?:failed|kept)\z/;   # kept: the new one could not be fetched or trusted
+  }
+  push @out, { id => 'programs', title => 'AI programs', version => undef,
+    state => @missing ? 'missing' : @failed ? 'failed' : 'ok',
+    message => @missing ? 'Missing: ' . join(', ', @missing) . '.'
+      : join(', ', @have) . '.' . (@failed ? ' The last update of ' . join(' and ', @failed) . ' did not work.' : '') };
+
+  my ($blender) = (read_file('/opt/aiws-blender/VERSIONS', 4096) // '') =~ /^Blender ([0-9.]+)/m;
+  push @out, { id => 'blender', title => 'Blender', version => version($blender), state => -d "$ROOT/opt/aiws-blender" ? 'ok' : 'off', message => undef };
+
+  my $apps = 0;
+  if (opendir(my $d, "$ROOT/opt/craft")) { $apps = grep { /\A[a-z][a-z0-9-]*\z/ && -l "$ROOT/opt/craft/$_/current" } readdir $d }
+  my $nightly = ($units->{'aiws-craft-update.timer'} // \%NONE)->{UnitFileState} eq 'enabled';
+  push @out, { id => 'craft', title => 'Craft apps', version => undef, state => $apps ? 'ok' : $nightly ? 'missing' : 'off',
+    message => $apps ? $apps . ($apps == 1 ? ' app.' : ' apps.') : $nightly ? 'They come with the next nightly update.' : undef };
+
+  my @gone = map { $_->[0] } grep { !there($_) } @DOCUMENT_PARTS;
+  push @out, { id => 'documents', title => 'Document and image tools', version => undef, state => @gone ? 'missing' : 'ok',
+    message => @gone ? 'Missing: ' . join(', ', @gone) . '.' : undef };
+
+  for my $t (@out) {
+    my $unit = $units->{ $TOOL{ $t->{id} } } // \%NONE;
+    # What the last install by the page came to. It counts only while the tool is not there; the unit, not
+    # the file, says whether one runs now (a power cut leaves the file at "running").
+    my $last = ref $done->{ $t->{id} } eq 'HASH' ? $done->{ $t->{id} } : undef;
+    my $broke = $last && defined $last->{ok} && !yes($last->{ok}) && !yes($last->{running});
+    if ($t->{state} =~ /\A(?:off|missing)\z/ && $broke) {
+      $t->{state} = 'failed';
+      $t->{message} = text($last->{message}, 200) // $t->{message};
+    }
+    my $working = busy_unit($unit) || ($t->{id} eq 'programs' && busy_unit($units->{'aiws-cli-update.service'} // \%NONE))
+      || ($t->{id} eq 'craft' && busy_unit($units->{'aiws-craft-update.service'} // \%NONE));
+    $t->{installable} = !$working && $t->{state} ne 'ok' && $unit->{LoadState} eq 'loaded' && ($x86 || $t->{id} !~ /\A(?:blender|craft)\z/) ? $YES : $NO;
+    @$t{qw(state message)} = ('working', undef) if $working;
+  }
+  return (\@out, { failed => \@failed, missing => \@missing, documents => \@gone });
+}
+
+# --- the status files of the other commands ---
+sub last_of { my ($h, @num) = @_; ref $h eq 'HASH' or return undef;
+  return { day => day($h->{day}), started => when($h->{started}), finished => when($h->{finished}), ok => yes($h->{ok}), message => text($h->{message}, 200),
+    map { $_ => num($h->{$_}) } @num } }
+sub good_of { my ($h) = @_; ref $h eq 'HASH' && defined day($h->{day}) or return undef; return { day => day($h->{day}), finished => when($h->{finished}) } }
+sub backup_doc {
+  my ($running) = @_;
+  my $d = read_json('/var/lib/aiws/backup-status.json') // return undef;
+  my $last = last_of($d->{last}, 'bytes');
+  if ($last) {
+    $last->{verified} = yes($d->{last}{verified});
+    my @tabs = ref $d->{last}{tabs} eq 'ARRAY' ? grep { ref $_ eq 'HASH' && defined text($_->{id}, 100) } @{ $d->{last}{tabs} } : ();
+    $#tabs = 99 if @tabs > 100;
+    $last->{tabs} = [map { { id => text($_->{id}, 100), ok => yes($_->{ok}), bytes => num($_->{bytes}), message => text($_->{message}, 200) } } @tabs];
+  }
+  return { version => 1, last => $last, lastGood => good_of($d->{lastGood}), days => num($d->{days}), freeBytes => num($d->{freeBytes}), running => $running ? $YES : $NO };
+}
+sub offsite_doc {
+  my ($running) = @_;
+  my $d = read_json('/var/lib/aiws/offsite-status.json') // return undef;
+  return { version => 1, configured => yes($d->{configured}), to => text($d->{to}, 100), last => last_of($d->{last}, 'sentBytes'),
+    lastGood => good_of($d->{lastGood}), running => $running ? $YES : $NO };
+}
+sub upgrade_doc {
+  my $d = read_json('/var/lib/aiws/upgrade-status.json') // return undef;
+  return { version => 1, from => version($d->{from}), to => version($d->{to}), at => when($d->{at}), ok => yes($d->{ok}), message => text($d->{message}, 300) };
+}
+
+# --- the machine ---
+sub machine {
+  my %s = map { $_ => undef } qw(uptime cpus load1 memTotal memUsed diskTotal diskFree);
+  $s{uptime} = int $1 if (read_file('/proc/uptime', 4096) // '') =~ /\A([0-9]+)/;
+  $s{load1} = 0 + $1 if (read_file('/proc/loadavg', 4096) // '') =~ /\A([0-9]+\.[0-9]+)/;
+  my $cpus = () = (read_file('/proc/cpuinfo', 4194304) // '') =~ /^processor\s*:/mg;
+  $s{cpus} = $cpus if $cpus;
+  my %m = (read_file('/proc/meminfo', 65536) // '') =~ /^(MemTotal|MemAvailable):\s+([0-9]+) kB/mg;
+  if ($m{MemTotal}) { $s{memTotal} = $m{MemTotal} * 1024; $s{memUsed} = ($m{MemTotal} - $m{MemAvailable}) * 1024 if defined $m{MemAvailable} }
+  # The tabs' homes and our own data may be on two disks: the fuller one is the one that matters.
+  my (undef, $df) = run(3, $DF, '-B1', '--output=size,avail', '--', "$ROOT/home", "$ROOT/var/lib/aiws");
+  while ($df =~ /^\s*([0-9]{1,16})\s+([0-9]{1,16})\s*$/mg) {
+    @s{qw(diskTotal diskFree)} = (0 + $1, 0 + $2) if !defined $s{diskFree} || $2 < $s{diskFree};
+  }
+  return \%s;
+}
+
+# --- the judgement: every rule of the page, worst first ---
+sub gb { sprintf('%.1f GB', $_[0] / $GB) }
+sub names { my @n = @_; my $l = pop @n; @n ? join(', ', @n) . ' and ' . $l : $l }
+sub notes_for { # the status document, and { titles, installedAt, failed, missing, documents, offsiteAt }
+  my ($d, $f) = @_;
+  my $now = $d->{at};
+  my (@problem, @attention);
+  my $problem = sub { push @problem, { level => 'problem', code => $_[0], text => $_[1] } };
+  my $attention = sub { push @attention, { level => 'attention', code => $_[0], text => $_[1] } };
+  my $tabs = sub { names(map { "\x{201c}" . $f->{titles}{ $_->{id} } . "\x{201d}" } @_) };
+  my $fix = sub { join ' ', 'systemctl restart', map { "aiws\@$_->{id}" } @_ };
+
+  my %service = map { $_->{id} => $_ } @{ $d->{services} };
+  $problem->('firewall_off', 'The firewall is off. Start it on the server: systemctl reload-or-restart aiws-firewall') if $service{firewall}{state} ne 'running';
+
+  my @down = grep { $_->{state} =~ /\A(?:stopped|failed)\z/ } @{ $d->{tabs} };
+  my @mute = grep { $_->{state} eq 'not answering' } @{ $d->{tabs} };
+  $problem->('tab_down', $tabs->(@down) . (@down > 1 ? ' are' : ' is') . ' not running. Start ' . (@down > 1 ? 'them' : 'it') . ' on the server: ' . $fix->(@down)) if @down;
+  $problem->('tab_mute', $tabs->(@mute) . (@mute > 1 ? ' do' : ' does') . ' not answer. If it stays so, restart ' . (@mute > 1 ? 'them' : 'it') . ' on the server: ' . $fix->(@mute)) if @mute;
+
+  my ($free, $total) = @{ $d->{server} }{qw(diskFree diskTotal)};
+  if (defined $free && $free < 5 * $GB) { $problem->('disk_full', 'Only ' . gb($free) . ' is free on the disk. No backup is made with so little space.') }
+  elsif (defined $free && $total && $free < 0.15 * $total) { $attention->('disk_low', 'The disk is getting full: ' . gb($free) . ' of ' . gb($total) . ' is free.') }
+
+  # Backups. A new install has none until its first night, and that is no fault.
+  my $b = $d->{backup} // {};
+  my $good = $b->{lastGood};
+  my $goodAt = $good ? $good->{finished} // when("$good->{day}T00:00:00Z") // 0 : undef;
+  my $failed = $b->{last} && !$b->{last}{ok} && !$b->{running} ? 1 : 0;
+  my $why = $failed && defined $b->{last}{message} ? " The last one said: $b->{last}{message}" : '';
+  if (defined $goodAt && $now - $goodAt > 50 * $HOUR) { $problem->('backup_old', "The last good backup is more than two days old.$why") }
+  elsif (!defined $goodAt && $now - $f->{installedAt} > 26 * $HOUR) { $problem->('backup_none', "There is no good backup yet.$why") }
+  elsif ($failed) { $attention->('backup_failed', 'The last backup did not work.' . (defined $b->{last}{message} ? " It said: $b->{last}{message}" : '')) }
+
+  my @old = grep { $_->{state} eq 'running' && !$_->{current} } @{ $d->{tabs} };
+  $attention->('tab_version', $tabs->(@old) . (@old > 1 ? ' still run' : ' still runs') . ' an older version. Restart ' . (@old > 1 ? 'them' : 'it') . ' when no AI is working: ' . $fix->(@old)) if @old;
+  my @full = grep { defined $_->{memory} && $_->{memoryMax} && $_->{memory} > 0.9 * $_->{memoryMax} } @{ $d->{tabs} };
+  $attention->('tab_memory', $tabs->(@full) . (@full > 1 ? ' use' : ' uses') . ' almost all the memory ' . (@full > 1 ? 'they' : 'it') . ' may have.') if @full;
+
+  $attention->('program_missing', names(@{ $f->{missing} }) . (@{ $f->{missing} } > 1 ? ' are' : ' is') . ' not installed.') if @{ $f->{missing} };
+  $attention->('program_failed', 'The last update of ' . names(@{ $f->{failed} }) . ' did not work. The version you had stays in use.') if @{ $f->{failed} };
+  $attention->('tool_missing', 'Some document and image tools are missing: ' . names(@{ $f->{documents} }) . '.') if @{ $f->{documents} };
+
+  my $o = $d->{offsite};
+  if ($o && $o->{configured} && !$o->{running}) {
+    my $copy = $o->{lastGood} ? $o->{lastGood}{finished} // when("$o->{lastGood}{day}T00:00:00Z") // 0 : undef;
+    if (defined $copy) { $attention->('offsite_old', 'The copy on another machine is more than two days old.') if $now - $copy > 50 * $HOUR }
+    elsif (($o->{last} && !$o->{last}{ok}) || $now - ($f->{offsiteAt} // $now) > 50 * $HOUR) { $attention->('offsite_none', 'No copy has reached the other machine yet.') }
+  }
+
+  my @dead = grep { $_->{id} ne 'firewall' && $_->{state} =~ /\A(?:failed|stopped)\z/ } @{ $d->{services} };
+  $attention->('service_down', 'Not running: ' . names(map { $_->{title} } @dead) . '. Running the installer again starts ' . (@dead > 1 ? 'them.' : 'it.')) if @dead;
+  return [@problem, @attention];
+}
+
+# --- the operations ---
+if ($op eq 'status') {
+  my $reg = read_json('/etc/aiws/tabs.json');
+  refuse('registry', 'The list of tabs cannot be read.') if !$reg && (-e "$ROOT/etc/aiws/tabs.json" || -l "$ROOT/etc/aiws/tabs.json");
+  my (@ids, %titles);
+  for my $t (sort { (num($a->{order}) // 1000) <=> (num($b->{order}) // 1000) } grep { ref $_ eq 'HASH' } @{ $reg && ref $reg->{tabs} eq 'ARRAY' ? $reg->{tabs} : [] }) {
+    next if !defined $t->{id} || ref $t->{id} || $t->{id} !~ $ID_RE || $titles{ $t->{id} } || @ids >= 12;
+    push @ids, $t->{id};
+    $titles{ $t->{id} } = text($t->{title}, 24) // $t->{id};
+  }
+  my $units = units((map { "aiws\@$_.service" } @ids), (map { $_->[2] } @SERVICES), (map { $TOOL{$_} } sort keys %TOOL),
+    qw(aiws-backup.service aiws-offsite.service aiws-cli-update.service aiws-craft-update.service)) // refuse('failed', 'systemd did not answer, so the state of the server is not known.');
+  my $installed = version((read_json('/opt/aiws/runner/package.json') // {})->{version});
+  my $said = ask_runners(@ids);
+
+  my @tabs;
+  for my $id (@ids) {
+    my $u = $units->{"aiws\@$id.service"} // \%NONE;
+    my ($about, $activity) = @{ $said->{$id} // {} }{qw(about activity)};
+    my $answers = $activity && ref $activity->{conversations} eq 'ARRAY';
+    my $state = $u->{ActiveState} eq 'failed' || $u->{SubState} eq 'auto-restart' ? 'failed'
+      : $u->{ActiveState} ne 'active' ? 'stopped' : $answers ? 'running' : 'not answering';
+    my $up = $state eq 'running' || $state eq 'not answering';
+    my $v = $up ? version($about->{version}) : undef;
+    push @tabs, { id => $id, state => $state, version => $v, current => !defined $installed || (defined $v && $v eq $installed) ? $YES : $NO,
+      schema => $up ? num($about->{schema}) : undef,
+      since => $up && ($u->{ActiveEnterTimestamp} // '') =~ /\A\@([0-9]{1,12})\z/ ? 0 + $1 : undef,
+      memory => $up ? memory_of($u) : undef, memoryMax => num($u->{MemoryMax}), tasks => $up ? num($u->{TasksCurrent}) : undef,
+      busy => $answers && @{ $activity->{conversations} } ? $YES : $NO, home => undef };
+  }
+
+  my @services = map { { id => $_->[0], title => $_->[1], state => service_state($_->[2], $units->{ $_->[2] } // \%NONE) } } @SERVICES;
+  # The firewall unit stays "active" even when someone emptied the rules behind it: look at the rules too.
+  my ($asked, $tables) = run(3, $NFT, 'list', 'tables', 'inet');
+  if ($asked && $tables !~ /^table inet aiws$/m) { $_->{state} = 'stopped' for grep { $_->{id} eq 'firewall' && $_->{state} eq 'running' } @services }
+
+  my ($tools, $facts) = tools($units);
+  my $doc = { ok => $YES, at => int time, installed => $installed, server => machine(), tabs => \@tabs, services => \@services, tools => $tools,
+    backup => backup_doc(busy_unit($units->{'aiws-backup.service'} // \%NONE)), offsite => offsite_doc(busy_unit($units->{'aiws-offsite.service'} // \%NONE)), upgrade => upgrade_doc() };
+  # The installer writes install.conf on every run, so an update gets its first night too.
+  $doc->{notes} = notes_for($doc, { %$facts, titles => \%titles, installedAt => mtime('/etc/aiws/install.conf') // 0, offsiteAt => mtime('/var/lib/aiws/offsite-status.json') });
+  $doc->{level} = @{ $doc->{notes} } ? $doc->{notes}[0]{level} : 'ok';
+  reply($doc);
+}
+
+sub start {
+  my ($unit, $message) = @_;
+  my ($ok) = run(10, $SYSTEMCTL, 'start', '--no-block', '--no-ask-password', '--', $unit);
+  note("start $unit: " . ($ok ? 'started' : 'refused by systemd'));
+  $ok ? reply({ ok => $YES }) : refuse('failed', $message);
+}
+start('aiws-backup.service', 'The backup could not be started.') if $op eq 'backup';
+if ($op eq 'tool') {
+  my $id = $req->{id};
+  refuse('not_found', 'There is no such tool.') unless defined $id && !ref $id && exists $TOOL{$id};
+  start($TOOL{$id}, 'The installation could not be started.');
+}
+
+refuse('bad_request', 'Unknown operation: use status, backup or tool.');

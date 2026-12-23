@@ -190,6 +190,7 @@ fi
 check "the nightly CLI update is on" systemctl is-enabled -q aiws-cli-update.timer
 check "own loopback and abstract sockets per tab, filtered way out (netns-proof.sh)" bash "$(dirname "$0")/netns-proof.sh" "$(dirname "$0")/.."
 check "a close the firewall did not do is never reported as done (allowd-test.sh)" bash "$(dirname "$0")/allowd-test.sh" "$(dirname "$0")/.."
+check "the Server page's helper: who may ask, every rule, silent runners (opsd-test.sh)" bash "$(dirname "$0")/opsd-test.sh" "$(dirname "$0")/.."
 check "projects are backed up and come back with a restore (backup-test.sh)" bash "$(dirname "$0")/backup-test.sh" "$(dirname "$0")/.."
 check "a tab and the site are put back, and a failed restore is undone (restore-test.sh)" bash "$(dirname "$0")/restore-test.sh" "$(dirname "$0")/.."
 check "the encrypted copy on another machine, there and back (offsite-test.sh)" bash "$(dirname "$0")/offsite-test.sh" "$(dirname "$0")/.."

@@ -123,13 +123,15 @@ function harness_start(): void
         ['id' => 'archive', 'title' => 'Archive', 'icon' => 'archive', 'n' => 4, 'order' => 3, 'created' => 1797550000],
     ]]));
     h_spawn('tabd', ['node', "$site/tests/mock-tabd.mjs", "$dir/tabs/tabd.sock", "$dir/tabs/tabs.json", "$dir/tabs/requests.jsonl", "$dir/tabs/control.json"]);
+    // And one for the Server page's root helper (aiws-opsd).
+    h_spawn('opsd', ['node', "$site/tests/mock-opsd.mjs", "$dir/tabs/opsd.sock", "$dir/tabs/tabs.json", "$dir/tabs/ops-requests.jsonl", "$dir/tabs/ops-control.json"]);
 
     // Site config, as /etc/aiws/site.php would be. Existing suites run with single sign-on; the password
     // suites switch with h_config() (the test pool has opcache off, so a new file counts at once).
     $GLOBALS['h']['config'] = [
         'auth' => 'oidc', 'site_url' => $h['url'], 'issuer' => $h['issuer'], 'client_id' => 'aiws-test', 'client_secret' => 's3cret &=+ with spaces',
         'state_dir' => "$dir/state", 'runner_socket' => "$dir/run/%s/http.sock", 'insecure_issuer' => true, 'trusted_proxy' => '10.20.30.251',
-        'cli_status' => "$dir/state/cli-status.json", 'tabs_file' => "$dir/tabs/tabs.json", 'tabs_socket' => "$dir/tabs/tabd.sock",
+        'cli_status' => "$dir/state/cli-status.json", 'tabs_file' => "$dir/tabs/tabs.json", 'tabs_socket' => "$dir/tabs/tabd.sock", 'ops_socket' => "$dir/tabs/opsd.sock",
     ];
     h_config([]);
     file_put_contents("$dir/state/cli-status.json", json_encode(['claude' => ['result' => 'switched', 'current' => '2.1.351', 'candidate' => '2.1.351', 'previous' => null, 'message' => 'switched after passing its check', 'at' => '2026-12-17T14:07:18Z'], 'agy' => ['result' => 'failed', 'current' => '1.5.32', 'candidate' => '1.5.40', 'previous' => '1.5.30', 'message' => 'check failed', 'at' => '2026-12-17T14:07:30Z']]));
@@ -168,7 +170,7 @@ function harness_start(): void
     foreach (['personal', 'work', 'studio'] as $cat) h_wait(fn() => file_exists("$dir/run/$cat/http.sock"), "runner $cat", 20);
     h_wait(fn() => @fsockopen('127.0.0.1', $h['port']) !== false, 'nginx');
     h_wait(fn() => @fsockopen('127.0.0.1', $h['oidc_port']) !== false, 'mock provider');
-    h_wait(fn() => file_exists("$dir/tabs/tabd.sock"), 'tab helper');
+    h_wait(fn() => file_exists("$dir/tabs/tabd.sock") && file_exists("$dir/tabs/opsd.sock"), 'the root helpers');
 }
 
 /** What PHP has logged so far (the pool's error_log, wherever the template puts it). */
@@ -196,6 +198,18 @@ function h_tabd_log(): array
 function h_tabd_control(array $c): void
 {
     file_put_contents(h()['dir'] . '/tabs/control.json', json_encode($c));
+}
+
+/** The same for the Server page's helper stand-in; its control file picks the answer (see mock-opsd.mjs). */
+function h_opsd_log(): array
+{
+    $f = h()['dir'] . '/tabs/ops-requests.jsonl';
+    return is_file($f) ? array_map(fn($l) => json_decode($l, true), file($f, FILE_IGNORE_NEW_LINES)) : [];
+}
+
+function h_opsd_control(array $c): void
+{
+    file_put_contents(h()['dir'] . '/tabs/ops-control.json', json_encode($c));
 }
 
 function harness_stop(): void

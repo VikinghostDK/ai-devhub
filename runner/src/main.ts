@@ -97,6 +97,14 @@ export function firstRefreshDelay(category: string, registry = '/etc/aiws/tabs.j
   return slot * 4000;
 }
 
+// The version this process runs, read once at start: an update replaces the file under a running runner.
+function ownVersion(): string | null {
+  try {
+    const v = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+    return typeof v === 'string' ? v : null;
+  } catch { return null; }
+}
+
 export async function startRunner(cfg: RunnerConfig): Promise<Runner> {
   const dataDir = join(cfg.home, 'data');
   const workDir = join(cfg.home, 'work');
@@ -128,6 +136,7 @@ export async function startRunner(cfg: RunnerConfig): Promise<Runner> {
     shutdownGraceMs: cfg.shutdownGraceMs,
   });
   const handler = createApi(engine, { tmpDir: join(dataDir, 'tmp'), keepaliveMs: cfg.keepaliveMs,
+    about: { version: ownVersion(), schema: store.schemaVersion(), started: Date.now() },
     maxStreamBuffer: cfg.maxStreamBuffer, streamStallMs: cfg.streamStallMs, maxStreamHard: cfg.maxStreamHard, streamMaxMs: cfg.streamMaxMs });
   const server = createServer(handler);
   server.requestTimeout = 0;     // a 50 MB upload over a slow line must not be cut at 5 minutes

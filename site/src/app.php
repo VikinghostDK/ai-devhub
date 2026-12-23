@@ -89,6 +89,7 @@ function aiws_main(): void
         if ($path === '/api/programs' && $method === 'GET') aiws_api_programs();
         if ($path === '/api/activity' && $method === 'GET') aiws_api_activity();
         if ($path === '/api/tabs' || str_starts_with($path, '/api/tabs/')) aiws_api_tabs(substr($path, 10));
+        if ($path === '/api/account/server' || str_starts_with($path, '/api/account/server/')) aiws_api_server(substr($path, 19));
         if ($path === '/api/account' || str_starts_with($path, '/api/account/')) aiws_api_account(substr($path, 13));
         if (preg_match('#^/api/(' . AIWS_TAB_ID . ')/(.*)$#sD', $path, $m) && !in_array($m[1], AIWS_TAB_RESERVED, true)) aiws_api($m[1], $m[2]);
         if (in_array($path, ['/', '/login', '/auth/callback', '/logout', '/chat', '/files', '/api/session', '/api/activity', '/api/programs'], true)) {

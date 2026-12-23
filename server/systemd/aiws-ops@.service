@@ -1,0 +1,37 @@
+[Unit]
+Description=AI DevHub: one request about the server's state
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/perl /opt/aiws/server/bin/aiws-opsd
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+# It reads and asks systemd to start a unit: nothing on disk is writable, and there is no network but local
+# sockets. Two rights of root are left: to connect to the runners' sockets (their folders belong to the tabs)
+# and to list the firewall's tables.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+MemoryMax=256M
+TasksMax=16
+# systemd, the firewall, the disk and the runners each have a few seconds of their own.
+TimeoutStartSec=30

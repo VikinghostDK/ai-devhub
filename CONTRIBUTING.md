@@ -38,7 +38,7 @@ site/                   the web site (PHP 8.4)
 server/                 installation and operations (Debian 13)
   install.sh            the installer; lib/install-options.sh holds its options
   nginx/, php/, systemd/  the templates and units the installer renders
-  bin/                  the helpers: aiws-tabd, aiws-allowd, aiws-firewall, aiws-backup, aiws-restore, aiws-offsite, aiws-upgrade, ai-login and others
+  bin/                  the helpers: aiws-tabd, aiws-allowd, aiws-opsd, aiws-firewall, aiws-backup, aiws-restore, aiws-offsite, aiws-upgrade, ai-login and others
   update-cli.sh         the nightly, verified update of the vendor programs
   blender/, craft/      the optional tools
   tests/                the server tests (run on an installed server, as root)
@@ -104,6 +104,7 @@ bash server/tests/nginx-tabs-test.sh
 bash server/tests/install-options-test.sh
 bash server/tests/netns-proof.sh
 bash server/tests/allowd-test.sh
+bash server/tests/opsd-test.sh
 bash server/tests/backup-test.sh
 bash server/tests/restore-test.sh
 bash server/tests/offsite-test.sh

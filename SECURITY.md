@@ -99,8 +99,9 @@ Only use MCP servers and skills from sources you trust.
 
 ## The root helpers
 
-Two root helpers change system state on request, both started by systemd on demand (one short-lived process per
-request). Their logs in `/var/log/aiws/` belong to root, and they write them as plain files, never through a link:
+Three root helpers work on request, all started by systemd on demand (one short-lived process per
+request). The first two change the system. Their logs in `/var/log/aiws/` belong to root, and they write them as plain
+files, never through a link:
 
 - `aiws-tabd` adds, renames, orders and removes tabs. The site asks it over a socket that only the web server's user
   and root may use. Its input is checked, no value reaches a shell, and every change is logged to `/var/log/aiws/tabs.log`.
@@ -109,6 +110,13 @@ request). Their logs in `/var/log/aiws/` belong to root, and they write them as 
 - `aiws-allowd` opens and closes the addresses and ports a tab may reach. A tab may change only its own entries. It
   accepts one private IPv4 address per request and refuses the router, the tabs' own networks and the machine. Every
   opening is logged to `/var/log/aiws/allow.log`.
+- `aiws-opsd` reads the state of the server for the Server page, and starts a backup or the install of a tool. Only the
+  web server's user and root may ask. A request is one of three operations, and a tool is one of four fixed names; the
+  helper then starts a fixed systemd unit and passes nothing else on. It has no shell, no network and no writable
+  folder, and keeps two of root's rights: to reach the tabs' sockets and to read the firewall's tables. What a tab's runner
+  answers is not trusted: the listener must be the tab's own user, the answer is limited in time and size, and only
+  checked numbers and versions go on. What it starts is written to the system log. Whoever is signed in to the site can
+  start a backup; an install needs a recent password with password sign-in.
 
 The vendor programs are updated by a nightly job that never runs a downloaded program as root. A new version is
 verified (npm signatures and provenance for two of them, the vendor's published checksum for the third), checked by

@@ -272,6 +272,8 @@ export type StreamEvent =
 
 /* HTTP API, on a unix socket per category. JSON in and out; errors are {error:{code,message}} with a 4xx/5xx status.
    GET    /state                       {category, providers: ProviderStatus[], mcp: {name,enabled}[]}
+   GET    /about                       {version, schema, started}: this process's version (null when unknown), its database schema, when it started (ms).
+                                      Asked by the status helper aiws-opsd only; the site does not pass it on
    GET    /activity                    {conversations: Activity[]}: every conversation where something is going on right now. Cheap; asked every few seconds
    POST   /state/refresh               asks every CLI again, returns the same as GET /state
    GET    /mcp                         {servers: McpInfo[]};   GET /mcp/registry?q= {servers: RegistryEntry[]} from the public MCP registry; no q: its latest servers (cached; [] when unreachable)

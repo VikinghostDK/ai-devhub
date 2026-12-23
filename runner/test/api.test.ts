@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -17,6 +17,20 @@ async function runner(cfg: Parameters<typeof makeRunner>[0] = {}): Promise<TestR
 }
 
 const plain = (msgs: Map<string, any>) => [...msgs.values()].map((m) => ({ id: m.id, author: m.author, text: m.text, thinking: m.thinking, status: m.status, tools: m.tools, files: m.files }));
+
+test('GET /about: the version, the database schema and the start of this process', async () => {
+  const before = Date.now();
+  const t = await runner();
+  try {
+    const r = await t.api('GET', '/about');
+    assert.equal(r.status, 200);
+    assert.deepEqual(Object.keys(r.body).sort(), ['schema', 'started', 'version']);
+    assert.equal(r.body.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+    assert.ok(Number.isInteger(r.body.schema) && r.body.schema > 0);
+    assert.ok(r.body.started >= before && r.body.started <= Date.now());
+    assert.equal((await t.api('POST', '/about', {})).status, 404);
+  } finally { await t.close(); }
+});
 
 describe('the stream', () => {
   test('a page reload during a running turn: snapshot plus stream loses and duplicates nothing', async () => {

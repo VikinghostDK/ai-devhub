@@ -219,6 +219,7 @@ export default function settings(ctx, qr, switchRoom) {
               actions(btn('Sign out everywhere', () => run(() => client.signOutAll(), signedOut), 'primary'))
             ], back)))
         ],
+        ctx.serverView.slot(back),
         notifications()
       ]);
       if (notice) message(notice);
