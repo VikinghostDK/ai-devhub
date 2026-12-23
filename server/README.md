@@ -53,7 +53,7 @@ account. nginx keeps `/setup` out of its access log, so the link's token is not 
 | `/etc/aiws/http-from`, `ssh-from` | Who may reach nginx (80, 443) and SSH (22). |
 | `/home/ai-<tab>` | Each tab's Linux user and home (0700): runner data in `data/`, conversations in `work/`, projects in `projects/`, per-turn sockets in `run/`, the AI logins in `.claude`, `.codex`, `.gemini` and a private keyring. |
 | `/run/aiws/<tab>/http.sock` | A runner's API. Folder `ai-<tab>:www-data 2750`, so only PHP and nginx can connect. The folder stays while the tab exists. |
-| `/run/aiws-tabs.sock`, `/run/aiws-allow.sock` | The two root helpers (socket-activated). |
+| `/run/aiws-tabs.sock`, `/run/aiws-allow.sock`, `/run/aiws-ops.sock` | The three root helpers (socket-activated). |
 | `/var/lib/aiws/site` | The site's SQLite. www-data 0700. |
 | `/var/lib/aiws/removed/` | Homes of removed tabs (root 0700), kept until you delete them. |
 | `/var/log/aiws/` | root's: `tabs.log` (every tab change), `allow.log` (every firewall opening). The helpers write them only as plain root-owned files, never through a link. |
@@ -147,7 +147,9 @@ ai-login-all               # every sign-in that is still missing, tab by tab
   sandbox are listed in the unit file.
 - `aiws-netns@<tab>`: the tab's network namespace `aiws-<tab>`.
 - `aiws-firewall`: the nftables table `inet aiws`, rebuilt from the registry (`aiws-firewall show` prints it).
-- `aiws-tabs.socket`, `aiws-allow.socket`: the root helpers, one short-lived process per request.
+- `aiws-tabs.socket`, `aiws-allow.socket`, `aiws-ops.socket`: the root helpers, one short-lived process per request.
+  The last one is `aiws-opsd`, behind the Server page; what the page gets:
+  `echo '{"op":"status"}' | perl /opt/aiws/server/bin/aiws-opsd --local | jq`.
 - `aiws-recheck.timer` (single sign-on), `aiws-backup.timer` (03:30), `aiws-cli-update.timer`,
   `aiws-craft-update.timer` (with `--with-craft`).
 
@@ -271,6 +273,7 @@ bash server/tests/nginx-tabs-test.sh      # the nginx template with tabs that co
 bash server/tests/install-options-test.sh # the installer's options
 bash server/tests/netns-proof.sh          # namespaces and the way out (throwaway names)
 bash server/tests/allowd-test.sh          # the allow helper's closing
+bash server/tests/opsd-test.sh            # the Server page's helper: every rule, silent runners, its own unit (a throwaway copy)
 bash server/tests/backup-test.sh          # backup and restore (a throwaway tab)
 bash server/tests/server-test.sh          # the installed system; needs two tabs; runs all of the above too
 ```

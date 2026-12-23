@@ -11,7 +11,7 @@ browser
    v
 nginx
    |-- pages and API ---------------> PHP-FPM site (checked first: session, CSRF, origin, route list)
-   |                                      |-- root helpers: tabs, firewall openings
+   |                                      |-- root helpers: tabs, firewall openings, the server's state
    |                                      |-- unix socket per tab (/run/aiws/<tab>/http.sock)
    |-- live streams, uploads, downloads (checked by PHP once, then passed on)
    |
@@ -56,21 +56,29 @@ The site (`site/src/`) does the things that need the owner's session:
 - sign-in and setup (password, optional authenticator app, or single sign-on), sessions, CSRF tokens and the origin check;
 - the route allow-list (`routes.php`): only the runner routes the browser needs are passed on;
 - the tab registry (`tabs.php`), read from `/etc/aiws/tabs.json`;
-- the account and tab changes, which it asks the root helper to make.
+- the account and tab changes, which it asks the root helper to make;
+- the Server page (`ops.php`), which it asks another root helper for.
 
 The site never runs vendor programs and never reads the vendors' sign-in files.
 
 ### The root helpers
 
-Two small programs run as root and are started by systemd only when a request arrives:
+Three small programs run as root and are started by systemd only when a request arrives:
 
 - `aiws-tabd` adds, renames, orders and removes tabs. It creates or removes a tab's Linux user, folders, network
   namespace, firewall rules and runner, and undoes a failed step.
 - `aiws-allowd` opens and closes single private addresses and ports for one tab, when the tab's AI or a connected
   server needs them.
+- `aiws-opsd` tells how the server is doing: the tabs, the services, the tools, the backups and the machine. It alone
+  decides what counts as a problem and writes the sentences; the page only shows them. It also starts a backup or the
+  install of a tool, each as its own systemd unit, and does not wait for it.
 
-Each helper accepts requests only from the web server's user and root (`aiws-tabd`) or from the tab's own user for
-its own tab (`aiws-allowd`). Requests are checked, and every change is logged.
+Each helper accepts requests only from the web server's user and root (`aiws-tabd`, `aiws-opsd`) or from the tab's own
+user for its own tab (`aiws-allowd`). Requests are checked, and every change is logged.
+
+For the Server page, `aiws-opsd` asks each runner `GET /about` (its version, its database schema and when it started) and
+`GET /activity`, reads systemd and the status files the other commands leave in `/var/lib/aiws/`, and builds one answer. The
+site checks its shape once more (`GET /api/account/server`).
 
 ### The runner (one per tab)
 

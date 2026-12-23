@@ -34,6 +34,7 @@ other keys as you set them. The file is `root:www-data`, mode `0640`, and it is 
 | `state_dir` | `'/var/lib/aiws/site'` | Where the site keeps its database. Leave it as the installer made it. |
 | `tabs_file` | `'/etc/aiws/tabs.json'` | The tab registry. |
 | `tabs_socket` | `'/run/aiws-tabs.sock'` | The socket of the root helper for tabs. |
+| `ops_socket` | `'/run/aiws-ops.sock'` | The socket of the root helper for the Server page. |
 | `runner_socket` | `'/run/aiws/%s/http.sock'` | Where a tab's runner listens; `%s` is the tab's identifier. |
 | `insecure_issuer` | `false` | Allows a provider address without HTTPS. For the test suite only. Leave it `false`. |
 

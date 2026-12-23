@@ -34,7 +34,7 @@ and track which agent is waiting for approval.
 - **Get started** · [Requirements](#requirements) · [Install](#install) · [First run](#first-run) · [Site sign-in](#signing-in-to-the-site) · [Connect your AIs](#signing-the-ais-in)
 - **Explore** · [Screenshots](#screenshots) · [Features](#features) · [How it works](#how-it-works) · [Subscriptions and trademarks](#use-subscriptions-and-trademarks)
 - **Work with agents** · [Tabs](#tabs) · [Conversations](#conversations) · [Team mode](#team-mode) · [Workspace](#workspace) · [Project memory](#project-memory) · [Review and undo](#review-changes-and-undo) · [Git and GitHub](#git-and-github) · [Files and projects](#files-and-projects) · [Servers](#servers) · [MCP and skills](#mcp-servers-and-skills) · [Optional tools](#optional-tools-blender-and-the-craft-apps)
-- **Run your server** · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
+- **Run your server** · [Server page](#server-page) · [Updating](#updating) · [Backup](#backup) · [Recovery](#recovery) · [Configuration](#configuration) · [Limits](#limits-and-caveats) · [Security](#security)
 - **Project** · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Credits](#credits) · [Licence](#licence)
 
 ## Requirements
@@ -145,6 +145,19 @@ Open **Tabs** in the left dock to:
 The identifier of a tab is made from its title. Names the site uses for itself (such as `login`, `api`, `account`,
 `tabs`) cannot be used. A removed tab's network number is not handed out again soon, so a new tab does not take the
 place of a removed one at once.
+
+## Server page
+
+**Account → Server** shows how the server is doing, in plain words. What needs you comes first; below it are your tabs,
+the backups, the copy on another machine, the tools and the machine itself. A small dot on **Account** tells you when
+something needs attention, also when you have not opened the page. It is checked when you open the site and once an hour.
+
+- **Back up now** starts a backup without waiting for the night.
+- **Install** or **Update** appears next to a tool that is missing or whose last update did not work. With password
+  sign-in you enter your password again first.
+
+Something is wrong when a tab does not run, the firewall is off, less than 5 GB of disk is free, or the last good backup is
+more than two days old. A new server has no backup until its first night, and that is not shown as a problem.
 
 ## Signing the AIs in
 
