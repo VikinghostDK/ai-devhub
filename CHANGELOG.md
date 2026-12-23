@@ -3,7 +3,7 @@
 All notable changes to AI DevHub are listed here, newest first. The version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.4.0
 
 - Added project memory for instructions, decisions and notes shared across conversations and AI providers.
 - Added search, sharing controls and a way to compare conflicting edits without losing a draft.
