@@ -632,6 +632,7 @@ function aiws_api_account(string $rest): never
             $st->execute([aiws_pw_hash($new), time(), $account['hash']]);
             if ($st->rowCount() !== 1) throw new AiwsHttpError(409, 'changed', 'The password was changed meanwhile. Load the page again.');
             foreach ($db->query('SELECT id FROM sessions')->fetchAll(PDO::FETCH_COLUMN) as $id) if ($id !== $session['id']) aiws_session_end((string) $id, 'password changed');
+            $db->query('DELETE FROM previews');                          // this session stays, its open previews do not
             aiws_device_revoke_all();
             aiws_device_set($account);                                   // this browser keeps its share, with a fresh cookie
             aiws_mark_reauth($session);

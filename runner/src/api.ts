@@ -5,7 +5,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { ApiError, MAX_FILE_BYTES, isRaster } from './engine.ts';
 import { MAX_FS_UPLOAD, serveType } from './files.ts';
+import { openPreview, previewFolder, previewType } from './preview.ts';
 import type { Engine } from './engine.ts';
+import type { OpenedFile } from './files.ts';
 import type { StoredEvent } from './store.ts';
 
 export interface ApiOptions {
@@ -236,23 +238,10 @@ export function createApi(engine: Engine, o: ApiOptions) {
   // ---- the file manager -------------------------------------------------------------------------
   const files = engine.files;
 
-  function fsFile(req: IncomingMessage, res: ServerResponse, url: URL): void {
-    const f = files.openFile(files.parse(url.searchParams.get('path')), true);
+  // Sends an opened file, or the one part of it that Range asks for, and closes it.
+  function sendOpened(req: IncomingMessage, res: ServerResponse, f: OpenedFile, headers: Record<string, string | number>): void {
     let handedOver = false;
     try {
-      const t = serveType(f.name, headFd(f.fd));
-      const inline = t.inline && url.searchParams.get('download') !== '1';
-      const headers: Record<string, string | number> = {
-        'content-type': inline ? t.type : (t.type.startsWith('text/plain') ? t.type : 'application/octet-stream'),
-        'content-disposition': contentDisposition(inline ? 'inline' : 'attachment', f.name),
-        'x-content-type-options': 'nosniff',
-        'accept-ranges': 'bytes',
-        'cache-control': 'private, no-cache',
-        'last-modified': new Date(f.mtime).toUTCString(),
-      };
-      // Everything runs sandboxed; a PDF needs the browser's own viewer, which a sandbox blocks.
-      if (t.sandbox || !inline) headers['content-security-policy'] = "default-src 'none'; sandbox";
-      else headers['content-security-policy'] = "default-src 'none'; object-src 'self'; frame-ancestors 'self'";
       const range = parseRange(req.headers.range, f.size);
       if (range === 'bad') {
         res.writeHead(416, { 'content-range': `bytes */${f.size}` });
@@ -276,6 +265,49 @@ export function createApi(engine: Engine, o: ApiOptions) {
     } finally {
       if (!handedOver) closeSync(f.fd);
     }
+  }
+
+  function fsFile(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const f = files.openFile(files.parse(url.searchParams.get('path')), true);
+    let head: Buffer;
+    try { head = headFd(f.fd); } catch (err) { closeSync(f.fd); throw err; }
+    const t = serveType(f.name, head);
+    const inline = t.inline && url.searchParams.get('download') !== '1';
+    const headers: Record<string, string | number> = {
+      'content-type': inline ? t.type : (t.type.startsWith('text/plain') ? t.type : 'application/octet-stream'),
+      'content-disposition': contentDisposition(inline ? 'inline' : 'attachment', f.name),
+      'x-content-type-options': 'nosniff',
+      'accept-ranges': 'bytes',
+      'cache-control': 'private, no-cache',
+      'last-modified': new Date(f.mtime).toUTCString(),
+    };
+    // Everything runs sandboxed; a PDF needs the browser's own viewer, which a sandbox blocks.
+    if (t.sandbox || !inline) headers['content-security-policy'] = "default-src 'none'; sandbox";
+    else headers['content-security-policy'] = "default-src 'none'; object-src 'self'; frame-ancestors 'self'";
+    sendOpened(req, res, f, headers);
+  }
+
+  // A page preview's file. The answers' safety headers are nginx's; this gives the bytes, or a plain 404.
+  function fsPreview(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const path = url.searchParams.get('path') ?? '';
+    let f: ReturnType<typeof openPreview>;
+    try {
+      f = openPreview(files, url.searchParams.get('root'), path);
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(req.method === 'HEAD' ? undefined : 'Not found.\n');
+      return;
+    }
+    if (f === 'slash') { // relative, so it stays right whatever address the site gives the folder
+      const last = path.slice(path.lastIndexOf('/') + 1);
+      res.writeHead(302, { location: `./${encodeURIComponent(last)}/`, 'content-length': 0, 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    sendOpened(req, res, f, {
+      'content-type': previewType(f.name), 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    });
   }
 
   async function fsUpload(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -328,6 +360,8 @@ export function createApi(engine: Engine, o: ApiOptions) {
     }
     if (seg.length !== 2) throw new ApiError(404, 'not_found', 'No such route.');
     if (sub === 'file' && (m === 'GET' || m === 'HEAD')) return fsFile(req, res, url);
+    if (sub === 'preview' && (m === 'GET' || m === 'HEAD')) return fsPreview(req, res, url);
+    if (sub === 'preview' && m === 'POST') return send(res, 200, { path: previewFolder(files, (await body())?.path) });
     if (sub === 'text' && m === 'GET') return send(res, 200, files.readText(q('path')));
     if (sub === 'text' && m === 'PUT') return send(res, 200, files.writeText(q('path'), await body()));
     if (sub === 'upload' && m === 'POST') return fsUpload(req, res, url);

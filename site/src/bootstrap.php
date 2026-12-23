@@ -11,5 +11,6 @@ require __DIR__ . '/oidc.php';
 require __DIR__ . '/session.php';
 require __DIR__ . '/password.php';
 require __DIR__ . '/runner.php';
+require __DIR__ . '/preview.php';
 require __DIR__ . '/pages.php';
 require __DIR__ . '/app.php';

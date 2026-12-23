@@ -166,6 +166,7 @@ function aiws_api_tabs(string $rest): never
         }
         if (aiws_auth_mode() === 'password') aiws_reauth_require($session);
         aiws_tabd(['op' => 'remove', 'id' => $rest]);
+        aiws_db()->prepare('DELETE FROM previews WHERE tab = ?')->execute([$rest]);   // a later tab may get the same id
         http_response_code(204);
         exit;
     }

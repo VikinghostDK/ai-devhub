@@ -110,6 +110,8 @@ test('every contract route is allowed with its method, and nothing else', functi
         ['POST', 'conversations/c_1/files', 'upload', '/conversations/c_1/files'],
         ['GET', 'files/f-9', 'download', '/files/f-9'],
         ['POST', 'approvals/a1', 'json', '/approvals/a1'],
+        ['POST', 'preview', 'preview-start', '/preview'],
+        ['DELETE', 'preview/' . str_repeat('A', 43), 'preview-end', '/preview/' . str_repeat('A', 43)],
     ];
     foreach ($ok as [$m, $p, $kind, $runner]) {
         $r = aiws_route($m, $p);
@@ -119,6 +121,9 @@ test('every contract route is allowed with its method, and nothing else', functi
     $refused = [
         ['GET', 'conversations/c_1/events', 404],
         ['GET', '__log', 404],
+        ['GET', 'fs/preview', 404],
+        ['POST', 'fs/preview', 404],
+        ['DELETE', 'preview/short', 404],
         ['GET', 'conversations/../state', 404],
         ['GET', 'conversations/c%2F1', 404],
         ['GET', 'conversations/' . str_repeat('a', 65), 404],

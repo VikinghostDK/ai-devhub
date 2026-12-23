@@ -21,7 +21,7 @@ function aiws_db(): PDO
 
 function aiws_db_migrate(PDO $pdo): void
 {
-    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 4) return;
+    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 5) return;
     $pdo->query('BEGIN IMMEDIATE');
     if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 1) {
         $pdo->query('CREATE TABLE sessions (
@@ -56,6 +56,13 @@ function aiws_db_migrate(PDO $pdo): void
         // Wrong passwords given inside a session (re-authentication): each session has its own count.
         $pdo->query('ALTER TABLE sessions ADD COLUMN reauth_fails INTEGER NOT NULL DEFAULT 0');
         $pdo->query('PRAGMA user_version = 4');
+    }
+    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 5) {
+        // Page previews (preview.php): id is the token's SHA-256. However a session goes, its previews go with it.
+        $pdo->query('CREATE TABLE previews (id TEXT PRIMARY KEY, session TEXT NOT NULL, tab TEXT NOT NULL, path TEXT NOT NULL,
+            internet INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)');
+        $pdo->query('CREATE TRIGGER previews_end AFTER DELETE ON sessions BEGIN DELETE FROM previews WHERE session = OLD.id; END');
+        $pdo->query('PRAGMA user_version = 5');
     }
     $pdo->query('COMMIT');
 }

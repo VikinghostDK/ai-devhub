@@ -46,12 +46,54 @@ export function createFs(root) {
   }
   const json = (res, status, body) => { const s = JSON.stringify(body); res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s) }); res.end(s); };
 
+  // A page preview's file, the short version of runner/src/preview.ts. It answers with headers a runner has no
+  // business setting, on purpose: nginx must drop them.
+  function preview(req, res, rootRel, rel) {
+    const no = () => { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found.\n'); };
+    const shown = (p) => p && !p.startsWith('.') && !/^secrets?$|\.(pem|key|env)$/.test(p);
+    let dir, abs;
+    try {
+      dir = resolve(rootRel, { top: false });
+      const folder = rel === '' || rel.endsWith('/');
+      const parts = rel.split('/').filter(Boolean);
+      abs = path.join(dir, ...parts);
+      if (!parts.every(shown) || fs.realpathSync(dir) !== dir) return no();
+      if (fs.statSync(abs).isDirectory()) {
+        if (!fs.existsSync(path.join(abs, 'index.html'))) return no();
+        if (!folder) { res.writeHead(302, { Location: `./${encodeURIComponent(parts.at(-1))}/` }); return res.end(); }
+        abs = path.join(abs, 'index.html');
+      } else if (folder) return no();
+      const real = fs.realpathSync(abs);
+      if (!real.startsWith(dir + path.sep) || !path.relative(dir, real).split(path.sep).every(shown)) return no();
+    } catch { return no(); }
+    const data = fs.readFileSync(abs);
+    const head = { 'Content-Type': mimeOf(abs), 'Accept-Ranges': 'bytes', 'Set-Cookie': 'runner=1; Path=/', 'Content-Security-Policy': "default-src *",
+      'Access-Control-Allow-Origin': 'https://runner.example', 'Cache-Control': 'public', 'X-Accel-Redirect': '/robots.txt', Refresh: '0;url=/chat', 'Clear-Site-Data': '"*"' };
+    const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+    if (m && +m[1] >= data.length) { res.writeHead(416, { ...head, 'Content-Range': `bytes */${data.length}` }); return res.end(); }
+    const [a, b] = m ? [+m[1], m[2] ? Math.min(+m[2], data.length - 1) : data.length - 1] : [0, data.length - 1];
+    if (m) head['Content-Range'] = `bytes ${a}-${b}/${data.length}`;
+    res.writeHead(m ? 206 : 200, { ...head, 'Content-Length': b - a + 1 });
+    res.end(req.method === 'HEAD' ? undefined : data.subarray(a, b + 1));
+  }
+
   // Returns true when it handled the request. readBody() gives parsed JSON for non-upload routes.
   async function handle(req, res, url, readBody, log) {
     const p = url.pathname;
     if (!(p === '/projects' || p.startsWith('/projects/') || p === '/fs' || p.startsWith('/fs/'))) return false;
     const q = (k) => url.searchParams.get(k) ?? '';
     try {
+      if (p === '/fs/preview' && ['GET', 'HEAD'].includes(req.method)) {
+        log({ method: req.method, url: req.url, headers: req.headers });
+        preview(req, res, q('root'), q('path'));
+        return true;
+      }
+      if (p === '/fs/preview' && req.method === 'POST') {
+        const dir = resolve((await readBody()).path, { top: false });
+        if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory() || fs.realpathSync(dir) !== dir) throw new Refused(404, 'not_found', 'Not found.');
+        json(res, 200, { path: relOf(dir) });
+        return true;
+      }
       // Chunked uploads: start, pieces that must continue exactly at the current offset, finish, give up.
       if (p === '/fs/upload/start' && req.method === 'POST') {
         const b = await readBody();

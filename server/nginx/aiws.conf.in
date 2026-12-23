@@ -37,6 +37,36 @@ map $aiws_file_kind $aiws_file_csp {
     default "default-src 'none'; sandbox; frame-ancestors 'self'";
 }
 
+# Page previews (/preview/<token>/): pages an AI wrote, shown from this host in an origin of their own (site/src/preview.php).
+# The address holds the only key to them, so a request that names one is in no log: neither here, nor when it ends one.
+map $request $aiws_log {
+    "~^[^ ]+ ([Hh][Tt][Tt][Pp][Ss]?://[^/ ]*)?/+(preview|api/[^/ ]+/preview)/" 0;
+    default 1;
+}
+# The policy PHP made for this preview; without one (no such preview, PHP not answering) nothing at all may run.
+map $upstream_http_x_aiws_preview_csp $aiws_pv_policy {
+    ""      "default-src 'none'; sandbox; frame-ancestors 'self'";
+    default $upstream_http_x_aiws_preview_csp;
+}
+map $aiws_log $aiws_pv_powers {
+    default "accelerometer=(), autoplay=(), bluetooth=(), camera=(), clipboard-read=(), clipboard-write=(), compute-pressure=(), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), identity-credentials-get=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-create=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), storage-access=(), usb=(), web-share=(), window-management=(), xr-spatial-tracking=()";
+}
+# Requests nginx refuses before it looks for a location (a NUL, a broken %-code, too long a line, TRACE) carry the
+# previews' headers as well. Empty for every other address, and an empty header is not sent.
+map $request $aiws_pv_early {
+    "~^[^ ]+ ([Hh][Tt][Tt][Pp][Ss]?://[^/ ]*)?/+preview/" 1;
+    default "";
+}
+map $aiws_pv_early $aiws_pv_early_csp { 1 "default-src 'none'; sandbox; frame-ancestors 'self'"; default ""; }
+map $aiws_pv_early $aiws_pv_early_acao { 1 "*"; default ""; }
+map $aiws_pv_early $aiws_pv_early_corp { 1 "cross-origin"; default ""; }
+map $aiws_pv_early $aiws_pv_early_nosniff { 1 "nosniff"; default ""; }
+map $aiws_pv_early $aiws_pv_early_referrer { 1 "no-referrer"; default ""; }
+map $aiws_pv_early $aiws_pv_early_cache { 1 "no-store"; default ""; }
+map $aiws_pv_early $aiws_pv_early_robots { 1 "noindex, nofollow"; default ""; }
+map $aiws_pv_early $aiws_pv_early_dns { 1 "off"; default ""; }
+map $aiws_pv_early $aiws_pv_early_pp { 1 "$aiws_pv_powers"; default ""; }
+
 server {
     listen @LISTEN@ default_server;
     server_name _;
@@ -46,6 +76,20 @@ server {
     client_max_body_size 1m;
     client_body_buffer_size 128k;
     gzip off;
+    # Only for previews refused early (see $aiws_pv_early); a location with headers of its own sends only those.
+    add_header Content-Security-Policy $aiws_pv_early_csp always;
+    add_header Access-Control-Allow-Origin $aiws_pv_early_acao always;
+    add_header Cross-Origin-Resource-Policy $aiws_pv_early_corp always;
+    add_header X-Content-Type-Options $aiws_pv_early_nosniff always;
+    add_header Referrer-Policy $aiws_pv_early_referrer always;
+    add_header Cache-Control $aiws_pv_early_cache always;
+    add_header X-Robots-Tag $aiws_pv_early_robots always;
+    add_header X-DNS-Prefetch-Control $aiws_pv_early_dns always;
+    add_header Permissions-Policy $aiws_pv_early_pp always;
+    access_log @ACCESS_LOG@ combined if=$aiws_log;
+    # Whatever a preview's address comes to after decoding ("..%2f"), it is answered as a preview and never as
+    # another location. PHP reads the address as it was sent.
+    if ($request_uri ~ "^/preview/") { rewrite ^ /preview/ last; }
 
     location = /robots.txt {
         add_header X-Robots-Tag "noindex, nofollow" always;
@@ -233,6 +277,101 @@ server {
         add_header Cross-Origin-Resource-Policy same-origin always;
         add_header Cache-Control "private, no-store" always;
         add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    # A page preview: PHP checks the token (no cookie reaches it) and hands over to the location below.
+    # error_log: nginx writes the address into every error, and the address is the key; nothing about a request is an "emerg".
+    location ^~ /preview/ {
+        access_log off;
+        error_log stderr emerg;
+        if ($request_method !~ "^(GET|HEAD)$") { return 405; }
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE preview;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param HTTP_COOKIE "";
+        fastcgi_param HTTP_AUTHORIZATION "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
+        fastcgi_param CONTENT_LENGTH "";
+        fastcgi_pass_request_body off;
+        fastcgi_buffer_size 32k;   # a long file path travels in PHP's headers
+        fastcgi_buffers 4 32k;
+        fastcgi_hide_header X-Aiws-Preview-Csp;
+        fastcgi_hide_header X-Aiws-Preview-Tab;
+        fastcgi_hide_header X-Aiws-Preview-File;
+        fastcgi_hide_header Set-Cookie;
+        add_header Content-Security-Policy $aiws_pv_policy always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cross-Origin-Resource-Policy "cross-origin" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-DNS-Prefetch-Control "off" always;
+        add_header Permissions-Policy $aiws_pv_powers always;
+    }
+    location = /preview { try_files /nonexistent @app; }   # no address of its own: a 404, not nginx's redirect to /preview/
+    # Reached only through X-Accel-Redirect from there: the file, from the tab's runner. Of the runner's answer
+    # only the status, type, length, range and the address of a folder count; the rest is said here. A named
+    # location, because the "if" at the top of this server would send any other back to /preview/.
+    location @aiws_preview {
+        access_log off;
+        error_log stderr emerg;
+        # Taken now, while "upstream" still is PHP.
+        set $aiws_pv_tab $upstream_http_x_aiws_preview_tab;
+        set $aiws_pv_file $upstream_http_x_aiws_preview_file;
+        set $aiws_pv_csp $aiws_pv_policy;
+        charset off;
+        proxy_pass http://unix:@RUNDIR@/$aiws_pv_tab/http.sock:/fs/preview?$aiws_pv_file;
+        proxy_http_version 1.1;
+        proxy_pass_request_headers off;
+        proxy_set_header Host runner;
+        proxy_set_header Connection "";
+        proxy_set_header Range $http_range;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 900s;
+        proxy_redirect off;
+        proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Limit-Rate X-Accel-Buffering X-Accel-Charset Expires Cache-Control Set-Cookie;
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Content-Security-Policy-Report-Only;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Refresh;
+        proxy_hide_header Link;
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Cross-Origin-Resource-Policy;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header X-Robots-Tag;
+        proxy_hide_header X-DNS-Prefetch-Control;
+        proxy_hide_header Permissions-Policy;
+        add_header Content-Security-Policy $aiws_pv_csp always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cross-Origin-Resource-Policy "cross-origin" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-DNS-Prefetch-Control "off" always;
+        add_header Permissions-Policy $aiws_pv_powers always;
+    }
+    # Ending one (DELETE): the token is in this address too.
+    location ~ "^/api/[a-z][a-z0-9-]{1,23}/preview/" {
+        access_log off;
+        error_log stderr emerg;
+        fastcgi_pass unix:@FPM@;
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME @ROOT@/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param AIWS_SITE_CONFIG @CONFIG@;
+        fastcgi_param AIWS_ROUTE "";
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param AIWS_PEER_ADDR $realip_remote_addr;
     }
 
     # Saving a text file: up to 2 MB of text as JSON.
