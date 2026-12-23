@@ -6,6 +6,7 @@ require __DIR__ . '/http.php';
 require __DIR__ . '/jwt.php';
 require __DIR__ . '/routes.php';
 require __DIR__ . '/tabs.php';
+require __DIR__ . '/ops.php';
 require __DIR__ . '/store.php';
 require __DIR__ . '/oidc.php';
 require __DIR__ . '/session.php';

@@ -38,6 +38,7 @@ function aiws_config(): array
         'runner_socket'   => '/run/aiws/%s/http.sock',
         'tabs_file'       => '/etc/aiws/tabs.json',       // the tab registry, written only by the root helper
         'tabs_socket'     => '/run/aiws-tabs.sock',       // the root helper (aiws-tabd)
+        'ops_socket'      => '/run/aiws-ops.sock',        // the root helper for the Server page (aiws-opsd)
         'recheck_seconds' => 240,                         // oidc: userinfo at most this often per session
         'unreachable_seconds' => 600,                     // oidc: no answer from the provider this long after the last good one: the session ends
         'session_idle'    => $password ? 24 * 3600 : 8 * 3600,
