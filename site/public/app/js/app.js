@@ -499,7 +499,7 @@ function imageProvider(conv) {
 
 async function sendText(text, { image = false } = {}) {
   if (ctx.models.saving() || creatingForUpload || client.state.uploads.some(u => u.status === 'uploading')) return false;
-  if (ctx.team.enabled() && ctx.team.members().some(m => !ctx.team.roleOf(m.role))) {
+  if (ctx.team.enabled() && client.state.roles?.length && ctx.team.members().some(m => !ctx.team.roleOf(m.role))) {
     ctx.team.open();
     return false;
   }
