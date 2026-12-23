@@ -4,7 +4,8 @@
 // Drawing is incremental: unchanged messages keep their nodes, a streaming answer is redrawn at most a
 // few times a second, and the reader's scroll position is kept unless they were at the bottom.
 
-const { h: element, fill } = await import('./dom.js' + new URL(import.meta.url).search);
+const query = new URL(import.meta.url).search;
+const [{ h: element, fill }, { default: tasksView }] = await Promise.all([import('./dom.js' + query), import('./tasksview.js' + query)]);
 
 export const SPEAKER = { claude: 0, chatgpt: 1, gemini: 2, user: 3 };
 export const NAMES = ['Claude', 'ChatGPT', 'Gemini', 'You'];
@@ -314,9 +315,20 @@ export default function thread(ctx) {
   function grouped(messages, byMessage, conv, groups) {
     const list = [];
     const seen = new Set(), tasks = new Set();
-    const latest = [...batches.keys()].at(-1);
+    // A plan stands in the lead's newest answer of its group: after a resume it moves to where the work goes on.
+    const plans = teamView ? tasksPart.groups(client.state.current) : new Map();
+    const places = new Map(), order = new Set();
     for (const m of messages) {
       const group = groupOf(m);
+      if (m.author === 'user' || !(plans.has(group) || batches.has(group))) continue;
+      order.add(group);
+      if (plans.has(group) && (m.part !== 'work' || !places.has(group))) places.set(group, m);
+    }
+    const latest = [...order].at(-1);
+    for (const m of messages) {
+      const group = groupOf(m);
+      if (!selected && places.get(group) === m) { tasks.add(group); list.push(tasksPart.list(group, plans.get(group), group === latest)); }
+      if (plans.has(group)) tasks.add(group);      // its work messages need no list of their own
       if (teamView && !selected && batches.has(group) && !tasks.has(group)) {
         tasks.add(group);
         list.push(batchNode(group, batches.get(group), group === latest));
@@ -370,6 +382,18 @@ export default function thread(ctx) {
     return ms.find(m => waiting.has(m.id)) || ms.findLast(m => m.status === 'running') ||
       ms.findLast(m => m.status === 'queued') || (person.prompt === lastPrompt ? ms.at(-1) : null);
   };
+
+  // Stored tasks (a runner that knows none sends none, and the lists come from the messages as before).
+  const ownWork = (task) => client.state.current.messages.filter((m) => task.messageIds.includes(m.id) && members.has(m.member));
+  const tasksPart = tasksView(ctx, { reconcile,
+    waiting: () => waiting,
+    canOpen: (task) => members.has(task.member) || ownWork(task).length > 0,
+    memberOf: (task) => { const m = members.get(task.member); return { name: m?.name || 'Former member', provider: m?.provider }; },
+    openTask(task) {
+      const work = ownWork(task), own = work.findLast((m) => m.member === task.member);
+      if (own || !members.has(task.member)) selectMember((own || work.at(-1)).member, (own || work.at(-1)).id);
+      else selectMember(task.member);
+    } });
 
   function selectMember(id, task) {
     if (!teamView || (id && !members.has(id))) return;
@@ -439,7 +463,7 @@ export default function thread(ctx) {
     const enabled = c?.mode === 'team' && !!cur.messages.length;
     if (fresh || teamView !== enabled) {
       selected = lastPrompt = null;
-      summaries.clear(); cards.clear(); positions.clear(); decisions.clear();
+      summaries.clear(); tasksPart.reset(); cards.clear(); positions.clear(); decisions.clear();
       members.clear(); batches.clear(); context.clear(); focusKey = '';
       rail.hidden = focusLine.hidden = true;
       roster.replaceChildren();
@@ -565,6 +589,7 @@ export default function thread(ctx) {
     if (fresh) { drawn.clear(); rounds.clear(); shownFor = convId; }
     if (fresh) { stuck = true; seenApprovals.clear(); }
     prepareTeam(cur, fresh);
+    tasksPart.refresh();
     const stick = fresh || stuck || !!el.firstElementChild?.classList.contains('teamWelcome');
     if (!cur || (!cur.messages.length && !cur.approvals.some((a) => a.state === 'pending'))) {
       const s = client.state;
@@ -657,6 +682,8 @@ export default function thread(ctx) {
       drawn.set(m.id, { key, node, at: now, status: m.status, speaker, role });
     });
     const nodes = grouped(cur.messages, byMessage, cur.conversation, groups);
+    const resume = !selected && tasksPart.bar();
+    if (resume) nodes.push(resume);
     if (teamView) appendTeamNotices(cur, nodes);
     else if (cur.approvals.length) {
       const known = new Set(cur.messages.map(m => m.id));

@@ -218,10 +218,37 @@ export default function settings(ctx, qr, switchRoom) {
               note('This ends all sessions, including this one.'),
               actions(btn('Sign out everywhere', () => run(() => client.signOutAll(), signedOut), 'primary'))
             ], back)))
-        ]
+        ],
+        notifications()
       ]);
       if (notice) message(notice);
     });
+  }
+  // Notifications belong to this browser, not to the account: nothing here goes to the server.
+  function notifications() {
+    const { notices } = ctx, said = h('p', { class: 'noticeProblem', role: 'status' });
+    const switches = ctx.noticeKinds.map(({ id, label }) => {
+      const state = h('span', { class: 'switchState' });
+      const b = h('button', { type: 'button', class: 'switchRow', role: 'switch', onclick: async () => {
+        if (b.getAttribute('aria-disabled') === 'true') return;
+        paint(await notices.turn(id, !notices.isOn(id)));
+      } }, h('span', { text: label }), state, h('i'));
+      return { id, b, state };
+    });
+    function paint(sentence = notices.problem()) {
+      const never = ['insecure', 'unsupported'].includes(notices.status());
+      for (const { id, b, state } of switches) {
+        const on = notices.isOn(id);
+        b.setAttribute('aria-checked', String(on));
+        b.setAttribute('aria-disabled', String(never));
+        state.textContent = on ? 'On' : 'Off';
+      }
+      if (said.textContent !== sentence) said.textContent = sentence;
+    }
+    paint();
+    return h('section', { class: 'noticeSettings', 'aria-labelledby': 'noticeTitle' }, h('strong', { id: 'noticeTitle', text: 'Notifications' }),
+      note('Only on this device, and only while AI DevHub is open in a tab or window. They name the tab and the conversation, nothing else.'),
+      switches.map((s) => s.b), said);
   }
   const back = () => account();
   const signedOut = () => location.assign('/#signed-out');

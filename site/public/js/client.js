@@ -2,11 +2,13 @@
 // markdown renderer. No looks live here, so a finished design can sit on top of it unchanged.
 // Contract: runner/src/contract.ts (passed through by the site under /api/<category>/ and /live/<category>/).
 
+const { teamFrom } = await import('./teamwork.js' + new URL(import.meta.url).search);
+
 export const PROVIDERS = ['claude', 'chatgpt', 'gemini'];
 export const MODES = ['solo', 'round', 'compare', 'lead', 'team']; // compare needs at least two participants (400 too_few); lead: participants[0] leads; team: members[0] leads
 export const MAX_UPLOAD = 50 * 1024 * 1024;
 const RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
-const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits'];
+const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits', 'task', 'resume'];
 
 export class ApiError extends Error {
   constructor(status, code, message) { super(message || code); this.status = status; this.code = code; }
@@ -36,7 +38,7 @@ export function createClient(env = {}) {
     activity: {},           // per category id: Activity[] (contract.ts) of every conversation working or waiting, in all windows
     projects: [],           // Project[] of this category
     servers: [],            // Server[] of this category
-    current: null,          // { conversation, messages, approvals, cursor }
+    current: null,          // { conversation, messages, approvals, team: { tasks, resume }, cursor }
     stream: 'idle',         // idle | connecting | open | retrying
     attachments: [],        // FileRefs uploaded for the next message
     uploads: [],            // { name, size, status: uploading | done | failed | too_large, error }
@@ -56,6 +58,7 @@ export function createClient(env = {}) {
   let lastTyping = 0, renewTimer = null;
   const busyChecks = new Set();
   const waiters = [];
+  const resuming = new Set();     // "tab:conversation" of every resume that waits for its answer
 
   const changed = () => { for (const fn of listeners) fn(state); };
   const setBusy = (k, v) => { state.busy = { ...state.busy, [k]: v }; changed(); };
@@ -66,7 +69,7 @@ export function createClient(env = {}) {
   // Quiet: nothing being uploaded or sent, and no typing for a while. Only then may the page leave.
   function quiet() {
     for (const f of busyChecks) if (f()) return false;
-    return !state.busy.send && !state.busy.memory && !state.uploads.some(u => u.status === 'uploading') && now() - lastTyping > QUIET_AFTER_TYPING;
+    return !state.busy.send && !state.busy.memory && !resuming.size && !state.uploads.some(u => u.status === 'uploading') && now() - lastTyping > QUIET_AFTER_TYPING;
   }
   function here() {
     const q = new URLSearchParams();
@@ -810,7 +813,7 @@ export function createClient(env = {}) {
     try {
       const snap = await api('GET', cat('/conversations/' + enc(id)));
       if (g !== generation) return;
-      state.current = { conversation: snap.conversation, messages: snap.messages || [], approvals: snap.approvals || [], cursor: Number(snap.cursor) || 0 };
+      state.current = { conversation: snap.conversation, messages: snap.messages || [], approvals: snap.approvals || [], team: teamFrom(snap.team), cursor: Number(snap.cursor) || 0 };
       state.attachments = []; state.uploads = []; state.error = null;
       changed();
       retries = 0;
@@ -867,6 +870,30 @@ export function createClient(env = {}) {
   async function stop() {
     if (!state.current) return;
     try { await api('POST', cat('/conversations/' + enc(state.current.conversation.id) + '/stop'), {}); activitySoon(); } catch (e) { fail(e); }
+  }
+
+  // ---- Resuming a team's unfinished tasks ----
+  // One request per click, never repeated by itself. members: { taskId: memberId } for what the person
+  // handed to somebody else. Gives { ok: true }, { ok: false, error } for a refusal, or null when a request
+  // is under way already or the answer belongs to a conversation that is no longer open.
+  const resumeKey = () => (state.current ? state.category + ':' + state.current.conversation.id : null);
+  async function resume(group, members = {}) {
+    const key = resumeKey();
+    if (!key || resuming.has(key)) return null;
+    const path = cat('/conversations/' + enc(state.current.conversation.id) + '/resume');
+    resuming.add(key);
+    changed();
+    let result;
+    try {
+      const message = await api('POST', path, Object.keys(members).length ? { group, members } : { group });
+      // The stream may have brought the new answer already, and further than this.
+      if (resumeKey() === key && message?.id && !findMessage(message.id)) upsertMessage(message);
+      activitySoon();
+      result = { ok: true };
+    } catch (error) { result = { ok: false, error }; }
+    resuming.delete(key);
+    changed();
+    return resumeKey() === key ? result : null;
   }
 
   async function respond(approvalId, allow) {
@@ -943,6 +970,7 @@ export function createClient(env = {}) {
   const pollTimers = env.pollTimers || (env.timers ? null : { setTimeout: (f, ms) => globalThis.setTimeout(f, ms), clearTimeout: (t) => globalThis.clearTimeout(t) });
   const doc = env.document !== undefined ? env.document : globalThis.document;
   const hidden = env.hidden || (() => !!(doc && doc.hidden));
+  const activityReaders = new Set();     // told of every read, also one that changed nothing: fn(activity, asked for at)
   let pollTimer = null, polling = false, pollAgain = false, soonTimer = null;
   async function pollActivity() {
     if (!pollTimers || state.signedOut) return;
@@ -950,10 +978,12 @@ export function createClient(env = {}) {
     if (pollTimer) { pollTimers.clearTimeout(pollTimer); pollTimer = null; }
     polling = true;
     try {
+      const askedAt = now();
       const r = await api('GET', '/api/activity');
       const next = {};
       for (const c of state.categories) next[c.id] = Array.isArray(r && r.activity && r.activity[c.id]) ? r.activity[c.id] : [];
       if (JSON.stringify(next) !== JSON.stringify(state.activity)) { state.activity = next; changed(); }
+      if (r && r.activity) for (const fn of activityReaders) fn(next, askedAt);
     } catch { /* the next round tries again; a 401 is handled by api() */ }
     polling = false;
     if (state.signedOut) return;
@@ -1065,6 +1095,15 @@ export function createClient(env = {}) {
       case 'file': { const m = findMessage(d.messageId); if (m && !m.files.some((f) => f.id === d.file.id)) m.files.push(d.file); break; }
       case 'approval': upsertApproval(d); activitySoon(); break;
       case 'conversation': applyConversation(d); activitySoon(); break;
+      // One whole task at a time; a new one goes last, so the numbers stay.
+      case 'task': {
+        const { team } = state.current;
+        if (d.conversationId !== state.current.conversation.id) break;
+        const known = team.tasks.some((t) => t.id === d.id);
+        state.current.team = { ...team, tasks: known ? team.tasks.map((t) => (t.id === d.id ? d : t)) : [...team.tasks, d] };
+        break;
+      }
+      case 'resume': state.current.team = { ...state.current.team, resume: d.resume || null }; break;
       case 'limits': state.providers = state.providers.map((p) => (p.id === d.provider ? { ...p, limits: d.limits } : p)); break;
     }
   }
@@ -1074,11 +1113,11 @@ export function createClient(env = {}) {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     start, selectCategory, refreshState: () => loadState(true), setMcp,
     loadRoles, loadTeams, addRole, updateRole, removeRole, addTeam, updateTeam, removeTeam,
-    loadPrograms, refreshActivity: pollActivity, refreshStateQuietly, loadProjects, createProject, renameProject, deleteProject, refreshProjectLinks, loadMemory, saveMemory, hostKeyChange, hostKeyQuestion, acceptHostKey, loadServers, addServer, updateServer, checkServer, deleteServer, copyPublicKey,
+    loadPrograms, refreshActivity: pollActivity, onActivity(fn) { activityReaders.add(fn); return () => activityReaders.delete(fn); }, refreshStateQuietly, loadProjects, createProject, renameProject, deleteProject, refreshProjectLinks, loadMemory, saveMemory, hostKeyChange, hostKeyQuestion, acceptHostKey, loadServers, addServer, updateServer, checkServer, deleteServer, copyPublicKey,
     setBypass, setServers, bypassQuestion,
     api, request, refreshSession, categoryPath: cat, fail,
     loadConversations, search, showArchived, createConversation, openConversation, closeConversation,
-    updateConversation, deleteConversation, send, stop, respond, upload, removeAttachment, fileUrl, dismissError, signOut,
+    updateConversation, deleteConversation, send, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, removeAttachment, fileUrl, dismissError, signOut,
     // tabs, the account, the AIs' own sign-in
     addTab, updateTab, orderTabs, removeTab, reloadTabs,
     account, changePassword, totpStart, totpConfirm, totpOff, reauth, signOutAll,

@@ -4,7 +4,7 @@
 
 const v = encodeURIComponent(document.body.dataset.v || '');
 const load = (p) => import(p + '?v=' + v);
-const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod] = await Promise.all([
+const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod, serversMod, mcpViewMod, skillsViewMod, filesViewMod, activityMod, settingsMod, connectionsMod, qrMod, memoryMod, memoryViewMod, diffMod, changesViewMod, gitMod, gitViewMod, githubViewMod, noticesMod] = await Promise.all([
   load('/js/client.js'), load('/js/files.js'), load('/js/mcp.js'), load('/js/skills.js'),
   load('/app/js/dom.js'), load('/app/js/ui.js'), load('/app/js/thread.js'), load('/app/js/models.js'), load('/app/js/servers.js'),
   load('/app/js/mcpview.js'), load('/app/js/skillsview.js'), load('/app/js/filesview.js'),
@@ -12,6 +12,7 @@ const [clientMod, filesMod, mcpMod, skillsMod, dom, uiMod, threadMod, modelsMod,
   load('/js/memory.js'), load('/app/js/memoryview.js'),
   load('/js/diff.js'), load('/app/js/changesview.js'),
   load('/js/git.js'), load('/app/js/gitview.js'), load('/app/js/githubview.js'),
+  load('/js/notices.js'),
 ]);
 
 const { h, icon, fill, $, all, clock } = dom;
@@ -77,6 +78,18 @@ ctx.settings = settingsMod.default(ctx, qrMod, switchRoom);
 ctx.github = githubViewMod.default(ctx);
 ctx.connections = connectionsMod.default(ctx, PROVIDERS, NAMES);
 const activity = activityMod.default(ctx, openActivity);
+ctx.noticeKinds = noticesMod.KINDS;
+ctx.notices = noticesMod.createNotices({
+  storage: (() => { try { return globalThis.localStorage; } catch { return null; } })(),
+  locks: navigator.locks || null, Notification: globalThis.Notification, secure: globalThis.isSecureContext, userAgent: navigator.userAgent,
+  setTimeout: (f, ms) => setTimeout(f, ms),
+  viewing: () => (document.hidden || ctx.inFiles() || !client.state.current ? null :
+    { category: client.state.category, id: client.state.current.conversation.id, current: client.state.current }),
+  tabTitle: (id) => client.state.categories.find((c) => c.id === id)?.title || '',
+  open: (category, id) => { window.focus(); if (client.state.categories.some((c) => c.id === category)) openActivity(category, id); },
+  refresh: () => client.refreshActivity(),
+});
+client.onActivity((list, askedAt) => ctx.notices.read(list, askedAt));
 
 // ---- Categories --------------------------------------------------------------------------------
 let roomsKey = '';
@@ -617,6 +630,7 @@ function drawNotices(s) {
 // ---- Drawing -----------------------------------------------------------------------------------
 let queued = false, started = false;
 function schedule() {
+  ctx.notices.look();
   // Background tabs can suspend animation frames indefinitely.
   if (document.hidden) activity.tab(client.state);
   if (queued) return;

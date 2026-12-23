@@ -46,5 +46,22 @@ check(!shows('Unrelated stream') && shows('First result'), 'Another member repla
 check(document.querySelectorAll('[data-vote=allow]').length === 1, 'Expected one pending decision');
 $('.teamHome').click();
 check(shows('Lead summary') && !shows('First result'), 'Back to chat did not restore the overview');
+// Stored tasks: the list stands before the lead's newest answer and keeps its buttons over changes.
+const task = (id, member, state, extra = {}) => ({ id, conversationId: 'demo', group: 'g', title: 'Title ' + id, task: 'Text', member, after: [], state,
+  reason: null, resetsAt: null, review: null, messageIds: [], createdAt: 1, finishedAt: null, ...extra });
+messages[3].status = 'done';
+current.approvals = [];
+current.team = { resume: null, tasks: [task('one', 'm1', 'done', { messageIds: ['a'] }), task('two', 'm2', 'waiting', { after: ['three'] }), task('three', 'm2', 'failed', { reason: '<b>It broke.</b>' })] };
+messages.push({ ...message('lead2', 'm0', 'Second summary'), createdAt: 2 });
+view.draw();
+check(document.querySelectorAll('.taskSummary').length === 1 && $('.taskSummary').nextElementSibling.dataset.id === 'lead2', 'Expected one task list in the newest answer');
+check($('.taskReason').textContent === '<b>It broke.</b>' && shows('Waiting for 3'), 'Task states or reasons are wrong');
+const second = document.querySelectorAll('.taskList button')[1];
+second.focus();
+current.team = { ...current.team, tasks: current.team.tasks.map(t => t.id === 'two' ? { ...t, state: 'running' } : t) };
+view.draw();
+check(document.activeElement === second && second.textContent.includes('Working'), 'A task lost its focus or its state');
+$('.taskList button').click();
+check(shows('First result') && !shows('Second summary'), 'A task did not open its work');
 $('output').textContent = 'Passed';
 </script>

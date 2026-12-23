@@ -1495,3 +1495,57 @@ nav .signal svg{width:15px;height:15px}
 .teamCard .teamStatus{max-width:110px;white-space:normal}
 .teamCard .teamStatus[data-state=running] i{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
 .teamFocus button{white-space:nowrap;flex-shrink:0}
+
+/* Team tasks from the runner: number, title and state, with the member and any reason under the title. */
+.taskList{list-style:none;margin:0;padding:0}
+.plan .taskList button{grid-template:"number title state open" auto "number who who open" auto "number reason reason open" auto/16px minmax(0,1fr) auto 14px;gap:3px 9px;align-items:start;min-height:44px;font:var(--ui)}
+.plan .taskList button[aria-disabled=true]{cursor:default;background:none}
+.plan .taskList button>svg{grid-area:open;align-self:center}
+.taskNumber{grid-area:number;color:var(--muted);font-variant-numeric:tabular-nums}
+.taskSummary button .taskName{grid-area:title;max-width:none;font-size:14px;overflow-wrap:anywhere}
+.taskWho{grid-area:who;display:flex;flex-wrap:wrap;align-items:center;gap:2px 7px;min-width:0;font-size:13px;color:var(--muted)}
+.taskSummary .taskWho .signature{width:14px;height:14px}
+.taskBack{display:flex;align-items:center;gap:4px;margin-left:5px;color:#ffca75;white-space:nowrap}
+.taskReason{grid-area:reason;font-size:13px;line-height:1.5;color:#ceced3;overflow-wrap:anywhere;margin-top:2px}
+.plan .teamStatus{grid-area:state;white-space:normal}
+.plan .teamStatus svg{align-self:start;margin-top:2.5px}
+.plan .teamStatus[data-state=blocked]{color:#ceced3}
+.plan .teamStatus[data-state=withheld]{color:#ffca75}
+.resumeBar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 23px 42px;padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--block);font:var(--ui)}
+.resumeBar>svg{color:var(--accent)}
+.resumeText{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.resumeText strong{font-weight:600}
+.resumeText p{margin-top:4px;color:#ceced3;line-height:1.5}
+.resumeText .resumeError{color:#ffac94}
+.resumeError:empty{display:none}
+.resumeActions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.resumeBar [aria-disabled=true]{opacity:.6;cursor:default}
+#prompt:has(.handOver){width:min(94vw,520px)}
+.handOver .handRow{padding:12px 0;border-top:1px solid var(--line)}
+#prompt .handRow label{display:flex;gap:9px;margin:0 0 7px;font-weight:600;overflow-wrap:anywhere}
+.handNote{display:block;margin-top:5px;color:#ffca75;font-size:13px}
+.handNote:empty,.handWhy:empty{display:none}
+#prompt .handWhy{color:#ffac94}
+.noticeSettings{border-top:1px solid var(--line);padding-top:15px;font:var(--ui)}
+#settings .noticeSettings p{font-size:13px;margin:4px 0 6px}
+.switchRow{width:calc(100% + 16px);margin-inline:-8px;padding:6px 8px;min-height:44px;justify-content:start;text-align:left;font:var(--ui)}
+.switchRow>span:first-child{flex:1;min-width:0}
+.switchState{color:var(--muted);font-size:13px}
+.switchRow i{flex:none;width:30px;height:17px;border-radius:16px;background:#525257;padding:3px}
+.switchRow i:after{content:'';display:block;width:11px;height:11px;border-radius:50%;background:var(--ink);transition:transform .15s}
+.switchRow[aria-checked=true] i{background:var(--accent)}
+.switchRow[aria-checked=true] i:after{transform:translateX(13px);background:var(--on)}
+.switchRow[aria-disabled=true]{opacity:.6;cursor:default}
+#settings .noticeSettings .noticeProblem{color:#ffca75}
+.noticeProblem:empty{display:none}
+@media(max-width:900px){.resumeBar{margin-left:0}}
+@media(max-width:650px){
+ .plan .taskList button{grid-template:"number title title open" auto "number who state open" auto "number reason reason open" auto/16px minmax(72px,1fr) auto 14px;gap:4px 9px}
+ .plan .teamStatus{justify-self:end;text-align:right;font-size:13px}
+ .resumeActions{flex:1 1 100%;margin-left:0}
+ .resumeActions button{flex:1 1 auto}
+}
+@media(max-width:650px),(max-height:540px),(pointer:coarse){
+ .plan>summary,.resumeActions button,#prompt:has(.handOver) :is(select,.primary,.plain){min-height:44px}
+ #prompt:has(.handOver) .dismiss{width:44px;height:44px;top:6px;right:6px}
+}
