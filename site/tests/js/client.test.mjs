@@ -253,7 +253,7 @@ test('waiting messages: sent with when, shown from the stream, sent now, and tak
   assert.equal(await c.removeWaiting('w1', true), null, 'a second click gets nothing');
 });
 
-test('uploads: raw body, URI-encoded name, CSRF; attached to the next message; 50 MB limit checked first', async () => {
+test('uploads: raw body, URI-encoded name, CSRF; attached to the next message; 2 GB limit checked first', async () => {
   const { c, srv } = await opened({
     'POST /api/personal/conversations/c1/files': (url, init) => [200, { id: 'f9', name: decodeURIComponent(init.headers['X-Filename']), mime: init.headers['Content-Type'], size: 5 }],
     'POST /api/personal/conversations/c1/messages': [202, { message: msg('m9', { author: 'user', status: 'done' }) }],
@@ -270,6 +270,39 @@ test('uploads: raw body, URI-encoded name, CSRF; attached to the next message; 5
   await c.send('see file');
   assert.deepEqual(JSON.parse(srv.calls.at(-1).body).files, ['f9']);
   assert.deepEqual(c.state.attachments, []);
+});
+
+test('a large attachment goes in pieces, goes on where the server says, and can be cancelled', async () => {
+  const MB = 1024 * 1024, puts = [];
+  let gate = null;
+  const { c, srv } = await opened({
+    'POST /api/personal/fs/upload/start': [200, { id: 'u1' }],
+    'PUT /api/personal/fs/upload/u1': async (url, init) => {
+      const offset = Number(url.split('offset=')[1]);
+      puts.push([offset / MB, init.body / MB]);
+      if (gate) await gate;
+      if (puts.length === 2) return [409, { error: { code: 'offset', message: 'x' }, offset: 8 * MB }];
+      return [200, { offset: offset + init.body }];
+    },
+    'POST /api/personal/fs/upload/u1/finish': [200, { id: 'f7', name: 'big.zip', mime: 'application/zip', size: 60 * MB }],
+    'DELETE /api/personal/fs/upload/u1': [204, null],
+  });
+  const big = { name: 'big.zip', type: 'application/zip', size: 60 * MB, slice: (a, b) => b - a };
+  await c.upload([big]);
+  assert.deepEqual(JSON.parse(srv.calls.find((x) => x.url.endsWith('/start')).body), { conversation: 'c1', name: 'big.zip', size: 60 * MB, type: 'application/zip' });
+  assert.deepEqual(puts, [[0, 16], [16, 16], [8, 16], [24, 16], [40, 16], [56, 4]]);
+  assert.deepEqual(c.state.attachments.map((f) => f.id), ['f7']);
+  assert.equal(c.state.uploads[0].status, 'done');
+
+  let open; gate = new Promise((r) => { open = r; });
+  const going = c.upload([big]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(c.state.uploads.at(-1).percent, 0);
+  c.dropUpload(c.state.uploads.at(-1));
+  open(); await going;
+  assert.deepEqual(c.state.attachments.map((f) => f.id), ['f7'], 'nothing was attached');
+  assert.ok(srv.calls.some((x) => x.method === 'DELETE'));
+  assert.ok(!c.state.uploads.some((u) => u.status === 'uploading' || u.status === 'failed'));
 });
 
 test('pasted pictures preview while queued, block early sends and release their temporary URLs', async () => {

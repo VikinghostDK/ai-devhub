@@ -9,7 +9,7 @@ import type {
 import { Changes, looksRemote } from './changes.ts';
 import type { PendingReview } from './changes.ts';
 import { checkMemory, memoryText } from './memory.ts';
-import { ApiError, Files, cleanFileName, imageSize, isRaster, sniffMime } from './files.ts';
+import { ApiError, Files, MAX_FS_UPLOAD, cleanFileName, imageSize, isRaster, sniffMime } from './files.ts';
 import type { OpenedFile } from './files.ts';
 import { Git } from './git.ts';
 import { GitHub } from './github.ts';
@@ -35,7 +35,7 @@ export { ApiError, cleanFileName, isRaster, sniffMime };
 
 export const PROVIDERS: ProviderId[] = ['claude', 'chatgpt', 'gemini'];
 export const LABELS: Record<ProviderId, string> = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;   // an attachment in one request; larger ones come in pieces (uploads.ts)
 // CLIs whose native session belongs to its working folder: after a move they start a new session
 // (with the rebuilt context). Claude keeps sessions under ~/.claude/projects/<folder>, agy ties them
 // to the folder too. Codex takes the new folder on thread/resume, so it only gets a line about it.
@@ -56,7 +56,7 @@ export interface EngineOptions {
   testOrigins?: string[];       // tests only: local fakes the network guard lets through
   github?: { web: string; api: string; codeload: string }; // tests only: a fake GitHub
   mergeMs?: number;             // deltas are merged into at most one event per this many ms (60)
-  maxTurns?: number;            // turns at once per runner (3)
+  maxTurns?: number;            // turns at once per runner (MAX_TURNS)
   contextBudget?: number;       // characters of messages in a rebuilt context (60,000)
   shutdownGraceMs?: number;     // how long shutdown waits for turns to stop (7,000)
   userLabel?: string;           // how the person is labelled in prompts ("User")
@@ -131,6 +131,7 @@ interface Run {
   resume: { why: string | null } | null;     // the lead goes on with unfinished tasks; why its last answer ended
   memory: string;               // the project's memory as it was when the message was sent: the same for every turn; '' without
 }
+export const MAX_TURNS = 8;     // answers at once per tab; AIWS_MAX_TURNS in the runner's environment changes it
 export const MAX_ASKS = 6;      // per lead turn
 const MAX_WAITING = 10;         // messages written while an answer runs, per conversation
 const STOPPED = 'Not sent: the answer was stopped.';
@@ -283,9 +284,12 @@ export class Engine {
       files: this.files, web: this.github.hosts.web, hold, busy: (p) => this.projectBusy(p), identity: () => this.github.identity(),
     });
     this.gitNet = new GitNet({ files: this.files, git: this.git, github: this.github, hold, now: o.now });
-    this.uploads = new ChunkedUploads(this.files, o.now);
+    this.uploads = new ChunkedUploads(this.files, {
+      check: (id) => { const c = this.getConversation(id); if (this.detached(c)) throw this.noProject(c); },
+      add: (id, name, type, path) => this.addUpload(id, name, type, path),
+    }, o.now);
     this.mergeMs = o.mergeMs ?? 60;
-    this.maxTurns = o.maxTurns ?? 3;
+    this.maxTurns = o.maxTurns ?? MAX_TURNS;
     this.contextBudget = o.contextBudget ?? 60_000;
     this.shutdownGraceMs = o.shutdownGraceMs ?? 7_000;
     this.askTimeoutMs = o.askTimeoutMs ?? 10 * 60 * 1000;
@@ -924,7 +928,7 @@ export class Engine {
       let mime: string;
       let dims: { width: number | null; height: number | null };
       try { size = fstatSync(fd).size; mime = sniffMime(readHeadFd(fd), contentType); dims = imageSize(fd, mime); } finally { closeSync(fd); }
-      if (size > MAX_FILE_BYTES) throw new ApiError(413, 'too_large', 'Files can be at most 50 MB.');
+      if (size > MAX_FS_UPLOAD) throw new ApiError(413, 'too_large', 'Files can be at most 2 GB.');
       // Private until the turn that sends it owns the working folder: nothing running sees a draft.
       const id = randomUUID();
       const dir = this.stagingDir(convId);
@@ -1943,7 +1947,21 @@ export class Engine {
 
   private queueTurn(turn: Turn): void {
     if (this.canStart(turn)) this.startTurn(turn);
-    else this.waiting.push(turn);
+    else {
+      this.waiting.push(turn);
+      this.sayWhy(turn);
+    }
+  }
+
+  // A queued answer says what it waits for.
+  private sayWhy(turn: Turn): void {
+    const note = this.active >= this.maxTurns ? `Starts when one of the ${this.maxTurns} answers running in this tab has finished.`
+      : 'Starts when the answer that is working in the same folder has finished.';
+    if (this.store.getMessage(turn.messageId)?.note === note) return;
+    this.store.tx(() => {
+      this.store.setMessageStatus(turn.messageId, 'queued', note, null);
+      this.publishMessage(turn.messageId, false);
+    });
   }
 
   // A slot is free, and a writing turn also needs its folder free of other writers. A read-only turn
@@ -1956,8 +1974,7 @@ export class Engine {
   private pump(): void {
     if (this.shuttingDown) return;
     for (const turn of [...this.waiting]) {
-      if (this.active >= this.maxTurns) return;
-      if (!this.canStart(turn)) continue;
+      if (!this.canStart(turn)) { this.sayWhy(turn); continue; }
       this.waiting = this.waiting.filter((t) => t !== turn);
       this.startTurn(turn);
     }

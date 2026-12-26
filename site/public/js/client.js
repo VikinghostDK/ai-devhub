@@ -6,7 +6,10 @@ const { teamFrom } = await import('./teamwork.js' + new URL(import.meta.url).sea
 
 export const PROVIDERS = ['claude', 'chatgpt', 'gemini'];
 export const MODES = ['solo', 'round', 'compare', 'lead', 'team']; // compare needs at least two participants (400 too_few); lead: participants[0] leads; team: members[0] leads
-export const MAX_UPLOAD = 50 * 1024 * 1024;
+export const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
+const WHOLE_UPLOAD = 50 * 1024 * 1024;   // larger files go in pieces (/fs/upload), so that a broken line costs one piece
+const UPLOAD_PIECE = 16 * 1024 * 1024;
+const UPLOAD_TRIES = 8;
 const RASTER = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'];
 const STREAM_EVENTS = ['message', 'text', 'thinking', 'tool', 'file', 'approval', 'conversation', 'limits', 'task', 'resume', 'waiting'];
 
@@ -969,6 +972,39 @@ export function createClient(env = {}) {
     finally { if (uploadsByChat.get(chat) === batch) uploadsByChat.delete(chat); }
   }
 
+  /** One large attachment, piece by piece, each going on where the last confirmed one ended. */
+  async function uploadPieces(category, convId, file, entry) {
+    entry.percent = 0; changed();
+    const at = `/api/${category}/fs/upload/`;
+    const { id } = await api('POST', at + 'start', { conversation: convId, name: entry.name, size: file.size, type: file.type || null });
+    try {
+      let offset = 0, tries = 0;
+      while (offset < file.size) {
+        if (entry.status !== 'uploading') throw new ApiError(0, 'cancelled', 'Cancelled.');
+        const end = Math.min(offset + UPLOAD_PIECE, file.size);
+        try {
+          const r = await api('PUT', at + enc(id) + '?offset=' + offset, undefined, { raw: file.slice(offset, end), headers: { 'Content-Type': 'application/octet-stream' } });
+          offset = r.offset; tries = 0;
+        } catch (e) {
+          if (e.status === 409 && typeof e.data?.offset === 'number' && ++tries < UPLOAD_TRIES) offset = e.data.offset;
+          else if ((e.status === 0 || e.status >= 500 || e.status === 408 || e.status === 429) && ++tries < UPLOAD_TRIES) {
+            await new Promise((r) => timers.setTimeout(r, Math.min(30_000, 1000 * 2 ** (tries - 1))));
+          } else throw e;
+        }
+        entry.percent = Math.floor(offset / file.size * 100);
+        state.uploads = [...state.uploads];
+        changed();
+      }
+      if (entry.status !== 'uploading') throw new ApiError(0, 'cancelled', 'Cancelled.');
+      return await api('POST', at + enc(id) + '/finish', {});
+    } catch (e) {
+      api('DELETE', at + enc(id)).catch(() => {});   // what is left behind goes after a day anyway
+      throw e;
+    }
+  }
+  /** Takes an upload off the list; one under way stops after the piece it is sending. */
+  function dropUpload(entry) { if (entry.status === 'uploading') entry.status = 'cancelled'; state.uploads = state.uploads.filter((u) => u !== entry); changed(); }
+
   async function uploadBatch(files, previous) {
     if (!state.current) return;
     // Fixed when queued: every file of the batch goes to this category and conversation, whatever the
@@ -979,7 +1015,7 @@ export function createClient(env = {}) {
     // Queue the entire selection before the first request. The browser can show pictures immediately.
     const queue = Array.from(files, file => {
       const entry = { name: file.name || 'file', size: file.size, status: 'uploading', error: null };
-      if (file.size > MAX_UPLOAD) { entry.status = 'too_large'; entry.error = 'Files can be at most 50 MB.'; }
+      if (file.size > MAX_UPLOAD) { entry.status = 'too_large'; entry.error = 'Files can be at most 2 GB.'; }
       else if (file instanceof Blob && isInlineImage({ mime: file.type })) entry.preview = URL.createObjectURL(file);
       return { file, entry };
     });
@@ -989,12 +1025,12 @@ export function createClient(env = {}) {
     for (const { file, entry } of queue) {
       if (entry.status !== 'uploading') continue;
       try {
-        const ref = await api('POST', `/api/${category}/conversations/${enc(convId)}/files`, undefined, {
+        const ref = file.size > WHOLE_UPLOAD ? await uploadPieces(category, convId, file, entry) : await api('POST', `/api/${category}/conversations/${enc(convId)}/files`, undefined, {
           raw: file, headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': enc(entry.name) },
         });
         entry.status = 'done';
         if (here() && state.uploads.includes(entry)) state.attachments = [...state.attachments, ref];
-      } catch (e) { entry.status = 'failed'; entry.error = e.message; }
+      } catch (e) { if (entry.status !== 'cancelled') { entry.status = 'failed'; entry.error = e.message; } }
       finally {
         if (entry.preview) { URL.revokeObjectURL(entry.preview); delete entry.preview; }
       }
@@ -1171,7 +1207,7 @@ export function createClient(env = {}) {
     setBypass, setServers, bypassQuestion,
     api, request, refreshSession, categoryPath: cat, fail,
     loadConversations, search, showArchived, createConversation, openConversation, closeConversation,
-    updateConversation, deleteConversation, send, sendWaiting, removeWaiting, attach, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, removeAttachment, fileUrl, dismissError, signOut,
+    updateConversation, deleteConversation, send, sendWaiting, removeWaiting, attach, stop, resume, resuming: () => resuming.has(resumeKey()), respond, upload, dropUpload, removeAttachment, fileUrl, dismissError, signOut,
     // tabs, the account, the AIs' own sign-in
     addTab, updateTab, orderTabs, removeTab, reloadTabs,
     account, changePassword, totpStart, totpConfirm, totpOff, reauth, signOutAll, serverStatus, serverBackup, serverTool,

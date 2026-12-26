@@ -45,7 +45,8 @@ MemoryHigh=infinity
 MemoryMax=4G
 MemorySwapMax=0
 OOMPolicy=continue
-TasksMax=1024
+# An answer with a few MCP servers is some 20 processes and 200 threads; eight can run at once.
+TasksMax=4096
 LimitNOFILE=8192
 
 # --- hardening: every line here was tested to leave `bwrap --unshare-all --share-net` working (aiws-check@) ---

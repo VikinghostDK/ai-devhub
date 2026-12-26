@@ -253,8 +253,8 @@ describe('concurrency', () => {
     } finally { await t.close(); }
   });
 
-  test('at most 3 turns at once per runner; the rest wait as queued', async () => {
-    const t = await runner();
+  test('at most maxTurns turns at once per runner; the rest wait as queued and say why', async () => {
+    const t = await runner({ maxTurns: 3 });
     try {
       const convs = [];
       for (let i = 0; i < 5; i++) convs.push(await t.conversation());
@@ -263,10 +263,14 @@ describe('concurrency', () => {
       const status = async (id: string) => (await t.api('GET', `/conversations/${id}`)).body.messages[1].status;
       assert.deepEqual(await Promise.all(convs.map((c) => status(c.id))), ['running', 'running', 'running', 'queued', 'queued']);
       assert.equal((await t.api('GET', `/conversations/${convs[4].id}`)).body.conversation.busy, true);
+      const note = async (id: string) => (await t.api('GET', `/conversations/${id}`)).body.messages[1].note;
+      assert.equal(await note(convs[4].id), 'Starts when one of the 3 answers running in this tab has finished.');
+      assert.equal(await note(convs[0].id), null);
       await t.api('POST', `/conversations/${convs[4].id}/stop`);
       assert.equal(await status(convs[4].id), 'stopped', 'a queued message can be stopped without ever starting');
       await t.api('POST', `/conversations/${convs[0].id}/stop`);
       await waitFor(async () => (await status(convs[3].id)) === 'running', 'the queued one to start');
+      assert.equal(await note(convs[3].id), null, 'the reason goes when it starts');
       assert.equal(t.fakes.reduce((n, f) => n + f.running, 0), 3);
       for (const c of convs) await t.api('POST', `/conversations/${c.id}/stop`);
       for (const c of convs) await t.idle(c.id);
@@ -306,7 +310,7 @@ describe('recovery and shutdown', () => {
   });
 
   test('shutdown stops turns, marks them interrupted, expires approvals and closes streams within 10 s', async () => {
-    const t = await runner();
+    const t = await runner({ maxTurns: 3 });
     const c1 = await t.conversation();
     const c2 = await t.conversation();
     const c3 = await t.conversation();

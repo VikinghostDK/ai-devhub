@@ -107,3 +107,39 @@ test('an upload goes on after a restart; leftovers older than 24 h are removed a
     assert.equal((await put(t, later, 0, 'x')).status, 404);
   } finally { await t.close(); }
 });
+
+test('an attachment in pieces: a draft of its conversation until it is sent, then in the folder', async () => {
+  const t = await runner();
+  try {
+    const c = await t.conversation();
+    const start = (body: any) => t.api('POST', '/fs/upload/start', body);
+    assert.equal((await start({ conversation: 'nope', name: 'x', size: 1 })).status, 404);
+    assert.equal((await start({ conversation: c.id, path: 'projects/site', name: 'x', size: 1 })).status, 400);
+    assert.equal((await start({ conversation: c.id, name: 'x', size: 3 * 1024 ** 3 })).status, 413);
+    const id = (await start({ conversation: c.id, name: '../data set.csv', size: 6, type: 'text/csv' })).body.id;
+    await put(t, id, 0, 'a,b');
+    await put(t, id, 3, '\n1,');
+    const f = await t.api('POST', `/fs/upload/${id}/finish`);
+    assert.equal(f.status, 200, JSON.stringify(f.body));
+    assert.deepEqual([f.body.name.includes('/'), f.body.size], [false, 6]);
+    assert.deepEqual(chunks(t), []);
+    await t.post(c.id, 'look', { files: [f.body.id] });
+    const s = await t.idle(c.id);
+    assert.deepEqual(s.messages[0].files.map((x: any) => x.id), [f.body.id]);
+    assert.equal(readFileSync(join(t.runner.engine.rootDir(t.runner.store.getConversation(c.id)!), f.body.name), 'utf8'), 'a,b\n1,');
+    // The conversation went while its file was arriving.
+    const gone = (await start({ conversation: c.id, name: 'y', size: 1 })).body.id;
+    await put(t, gone, 0, 'y');
+    await t.api('DELETE', `/conversations/${c.id}`);
+    assert.equal((await t.api('POST', `/fs/upload/${gone}/finish`)).status, 404);
+  } finally { await t.close(); }
+});
+
+test('no upload starts that would fill the disk', async () => {
+  const t = await runner();
+  try {
+    t.runner.engine.uploads.free = () => 2.5 * 1024 ** 3;
+    const start = (size: number) => t.api('POST', '/fs/upload/start', { path: 'projects/site', name: 'x', size });
+    assert.deepEqual([(await start(1024 ** 3)).status, (await start(1024 ** 2)).status], [507, 200]);
+  } finally { await t.close(); }
+});

@@ -311,7 +311,7 @@ export type StreamEvent =
    POST   /conversations/:id/stop      202
    POST   /conversations/:id/resume    {group, members?: {taskId: memberId}} -> 202 Message: the lead's new answer in the same group, with fresh limits.
                                       members hands open tasks to someone else first. 409 busy | stale | cannot_resume (the message says why); 400 bad_member
-   POST   /conversations/:id/files     raw body, headers Content-Type and X-Filename (URI-encoded) -> FileRef; max 50 MB
+   POST   /conversations/:id/files     raw body, headers Content-Type and X-Filename (URI-encoded) -> FileRef; max 50 MB, larger ones through /fs/upload/start
    GET    /conversations/:id/changes   {reviews: Review[]}, oldest first; answers that changed nothing are not listed
    GET    /conversations/:id/changes/:messageId?path=   ChangeDetail of one file
    POST   /conversations/:id/changes/:messageId/undo    {path, token} -> {ok:true}; 409 stale when the file is not as the answer left it, 409 busy while an AI works there
@@ -373,7 +373,7 @@ export type StreamEvent =
    GET    /fs/text?path=               {text, version, truncated}; UTF-8 text up to 2 MB
    PUT    /fs/text?path=               {text, version} -> {version}; 409 when the file changed since it was read
    POST   /fs/upload?path=<folder>     raw body, X-Filename (may contain "/" for a folder upload) -> FsEntry; max 2 GB; never overwrites: "name (2)"
-   POST   /fs/upload/start             {path: <folder>, name, size} -> {id}; for files over 90 MB, because Cloudflare stops one request at 100 MB
+   POST   /fs/upload/start             {path: <folder>, name, size} -> {id}; or {conversation, name, size, type}: an attachment, finish gives its FileRef. For large files, because Cloudflare stops one request at 100 MB
    PUT    /fs/upload/:id?offset=       raw bytes, at most 90 MB; must continue exactly where the last piece ended, else 409 {offset}
    POST   /fs/upload/:id/finish        -> FsEntry; same naming rule as above;   DELETE /fs/upload/:id gives up; unfinished ones go after 24 h
    POST   /fs/folder                   {path} -> FsEntry

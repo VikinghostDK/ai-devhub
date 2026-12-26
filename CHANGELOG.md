@@ -8,6 +8,9 @@ All notable changes to AI DevHub are listed here, newest first. The version numb
 - **Write while an AI works.** Enter lets the message wait for the next break; Ctrl+Enter, or **Send now**, interrupts. Claude and
   ChatGPT read a waiting message inside the running answer, Gemini gets it when its answer is done. A waiting message can be edited or
   removed, and nothing is sent by itself after a stop, a failure or a plan limit.
+- Attachments in a chat can be up to **2 GB** (was 50 MB). Large ones go in pieces with progress, survive a broken connection and can be
+  cancelled.
+- **Eight answers at once** in a tab (was three), and a queued one says what it waits for. `AIWS_MAX_TURNS` changes the number.
 - Added the **Server** page under Account: the state and version of every tab, backups, tools, disk and memory, and what needs you.
   A backup, and the optional tools, can be started from it.
 - Backups are read back before they count, a tab that fails no longer stops the others, and unchanged parts are stored once. The site's
@@ -15,6 +18,8 @@ All notable changes to AI DevHub are listed here, newest first. The version numb
 - Added `aiws-restore`, which tests a backup or puts one tab, or the site's accounts, back.
 - Added `aiws-offsite`: an encrypted copy of every good backup on another machine. The key that opens it is never kept on the server.
 - Added `aiws-upgrade`: it backs up first and puts the old version back when an update fails.
+- `aiws-upgrade --when-idle` installs as soon as no tab is busy, so a chat can change AI DevHub itself. See
+  [Changing AI DevHub from a chat](docs/self-change.md).
 - This version upgrades the runner database to schema 15 and has new helpers, so update with `aiws-upgrade` or the installer. See
   [Updating](README.md#updating).
 

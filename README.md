@@ -494,7 +494,7 @@ Versions 1.6.0 and 1.8.0 upgrade each tab's database (to schema 14 and 15) when 
 runners have restarted after installation. Rolling back requires restoring the matching pre-upgrade
 databases and files along with the old code. Preserve newer work separately before restoring.
 
-Get the new version and let `aiws-upgrade` put it in place:
+Get the new version and let `aiws-upgrade` put it in place (`--when-idle` lets it wait until no tab is busy):
 
 ```
 cd ai-devhub
@@ -621,6 +621,7 @@ problem privately.
 - [docs/architecture.md](docs/architecture.md): the parts, and how a message travels.
 - [docs/configuration.md](docs/configuration.md): every setting and file under `/etc/aiws`.
 - [docs/reverse-proxy.md](docs/reverse-proxy.md): running behind your own reverse proxy.
+- [docs/self-change.md](docs/self-change.md): letting a chat change AI DevHub itself.
 - [docs/troubleshooting.md](docs/troubleshooting.md): common problems and what to check.
 - [server/README.md](server/README.md): the operations guide.
 - [CONTRIBUTING.md](CONTRIBUTING.md): tests, code layout and how to make a change.

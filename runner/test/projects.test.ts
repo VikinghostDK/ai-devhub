@@ -86,6 +86,7 @@ describe('one writing turn per folder', () => {
       await waitFor(async () => (await status(t, c.id)) === 'running', 'the other project to run');
       assert.equal(await status(t, a.id), 'running');
       assert.equal(await status(t, b.id), 'queued');
+      assert.equal((await t.api('GET', `/conversations/${b.id}`)).body.messages[1].note, 'Starts when the answer that is working in the same folder has finished.');
       assert.equal(t.fakes.reduce((n, f) => n + f.running, 0), 2);
       await t.api('POST', `/conversations/${a.id}/stop`);
       await t.idle(b.id);

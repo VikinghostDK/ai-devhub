@@ -1,33 +1,39 @@
 // Uploads in pieces, for files over 90 MB (Cloudflare stops one request at 100 MB).
 // The pieces collect in the category's data/tmp, never in a project; nothing is reserved by name at the
 // start. Finishing checks the total size, then puts the file in place exactly like a normal upload
-// (Files.placeUpload: busy check, clean names, never overwriting). At most 20 unfinished uploads and 2 GB
+// (Files.placeUpload: busy check, clean names, never overwriting), or attaches it to a conversation. At most 20 unfinished uploads and 2 GB
 // each; unfinished ones older than 24 h are removed at start and once a day. A small sidecar file keeps an
 // upload going across a runner restart.
 import { randomUUID } from 'node:crypto';
-import { closeSync, createWriteStream, ftruncateSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createWriteStream, ftruncateSync, openSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
-import type { FsEntry } from './contract.ts';
+import type { FileRef, FsEntry } from './contract.ts';
 import { ApiError, MAX_FS_UPLOAD } from './files.ts';
 import type { Files } from './files.ts';
 
 export const PIECE_MAX = 90 * 1024 * 1024;
 export const UNFINISHED_MAX = 20;
+export const DISK_LEFT = 2 * 1024 ** 3;    // an upload never leaves less than this on the disk
 export const MAX_AGE_MS = 24 * 3600 * 1000;
 const ID = /^[0-9a-f-]{36}$/;
 
-interface Meta { folder: string; name: string; size: number; createdAt: number }
+interface Meta { folder: string; name: string; size: number; createdAt: number; conversation?: string; type?: string | null }
+// Attachments of a conversation: check throws when it takes none, add puts the whole file there.
+export interface Attach { check(conversation: string): void; add(conversation: string, name: string, type: string | null, path: string): FileRef }
 
 export class ChunkedUploads {
   files: Files;
   dir: string;
   now: () => number;
+  attach: Attach;
+  free = () => { const s = statfsSync(this.dir); return s.bavail * s.bsize; };
   private writing = new Set<string>();
   private timer: ReturnType<typeof setInterval>;
 
-  constructor(files: Files, now: () => number = Date.now) {
+  constructor(files: Files, attach: Attach, now: () => number = Date.now) {
     this.files = files;
+    this.attach = attach;
     this.dir = files.tmpDir;
     this.now = now;
     this.sweep();
@@ -83,12 +89,17 @@ export class ChunkedUploads {
     if (typeof name !== 'string' || !name.trim() || name.length > 1000 || /\0/.test(name)) throw new ApiError(400, 'bad_name', 'name is missing.');
     if (!Number.isInteger(size) || size < 0) throw new ApiError(400, 'bad_request', 'size must be the file size in bytes.');
     if (size > MAX_FS_UPLOAD) throw new ApiError(413, 'too_large', 'Files can be at most 2 GB.');
-    this.files.checkWritable(folder); // the folder exists, is inside, and no AI writes there now
+    const conversation = body?.conversation;
+    if (conversation !== undefined) {
+      if (typeof conversation !== 'string' || folder !== undefined) throw new ApiError(400, 'bad_request', 'Give a folder or a conversation.');
+      this.attach.check(conversation);
+    } else this.files.checkWritable(folder); // the folder exists, is inside, and no AI writes there now
     this.sweep();
     if (this.ids().length >= UNFINISHED_MAX) throw new ApiError(429, 'too_many', `At most ${UNFINISHED_MAX} uploads can be unfinished at once. Finish or cancel one.`);
+    if (size + DISK_LEFT > this.free()) throw new ApiError(507, 'disk_full', 'The server has too little disk space left for this file.');
     const id = randomUUID();
     writeFileSync(this.part(id), '', { mode: 0o600, flag: 'wx' });
-    writeFileSync(this.meta(id), JSON.stringify({ folder, name, size, createdAt: this.now() } satisfies Meta), { mode: 0o600, flag: 'wx' });
+    writeFileSync(this.meta(id), JSON.stringify({ folder, name, size, createdAt: this.now(), conversation, type: typeof body.type === 'string' ? body.type.slice(0, 200) : null } satisfies Meta), { mode: 0o600, flag: 'wx' });
     return { id };
   }
 
@@ -135,12 +146,12 @@ export class ChunkedUploads {
     return { offset: this.offset(m.id) };
   }
 
-  finish(id: unknown): FsEntry {
+  finish(id: unknown): FsEntry | FileRef {
     const m = this.load(id);
     if (this.writing.has(m.id)) throw new ApiError(409, 'busy', 'A piece is still arriving.');
     const at = this.offset(m.id);
     if (at !== m.size) throw Object.assign(new ApiError(409, 'offset', `Only ${at} of ${m.size} bytes have arrived.`), { extra: { offset: at } });
-    const entry = this.files.placeUpload(m.folder, m.name, this.part(m.id));
+    const entry = m.conversation ? this.attach.add(m.conversation, m.name, m.type ?? null, this.part(m.id)) : this.files.placeUpload(m.folder, m.name, this.part(m.id));
     this.drop(m.id);
     return entry;
   }

@@ -152,5 +152,17 @@ command by hand with the variables set.
 ## Runner settings
 
 A runner is started by systemd with its settings in its unit file (`aiws@.service`): its tab, its home, its socket and
-its memory cap (`MemoryMax=4G`). Change them with a systemd drop-in, then `systemctl restart aiws@<tab>`. The settings
+its memory cap (`MemoryMax=4G`). Change them with a systemd drop-in, then `systemctl restart aiws@<tab>`.
+
+A tab runs eight answers at once; more wait their turn. In Compare, every AI's answer counts. An answer takes about 350 MB with a few
+MCP servers, and what it builds or tests comes on top. For heavier work, give the tabs more memory before you raise the number:
+
+```
+# systemctl edit aiws@.service
+[Service]
+MemoryMax=8G
+Environment=AIWS_MAX_TURNS=12
+```
+
+Two answers never write in the same folder at once: a second chat in the same project waits for the first. The settings
 that make the sandbox work are listed in that file, with what breaks when they are removed. Do not remove them.

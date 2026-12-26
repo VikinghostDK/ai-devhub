@@ -70,6 +70,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv): RunnerConfig {
     port: env.AIWS_PORT !== undefined && !env.AIWS_SOCKET ? Number(env.AIWS_PORT) : undefined,
     runDir: env.AIWS_RUN_DIR || undefined,
     fake: env.AIWS_FAKE === '1',
+    maxTurns: /^[1-9]\d?$/.test(env.AIWS_MAX_TURNS ?? '') ? Number(env.AIWS_MAX_TURNS) : undefined,
     allowCmd: env.AIWS_ALLOW_CMD ? parseCmd(env.AIWS_ALLOW_CMD) : undefined,
   };
 }

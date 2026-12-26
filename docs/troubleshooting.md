@@ -156,8 +156,8 @@ used.
 
 ## Uploads and files
 
-**"413" when uploading.** The proxy's body limit is too small. The limits are 50 MB for files in a conversation and for skill
-imports, and about 90 MB for each piece of a project upload. See [reverse-proxy.md](reverse-proxy.md).
+**"413" when uploading.** The proxy's body limit is too small. Large files go in pieces, so no request is over 90 MB: at most 50 MB for a file in
+a conversation or a skill, and 90 MB for a project file or a piece. See [reverse-proxy.md](reverse-proxy.md).
 
 **Edits to a text file are refused.** The file changed since you opened it, or an AI is writing in that folder. Reload the file
 and try again.

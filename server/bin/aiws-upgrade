@@ -2,6 +2,8 @@
 # Puts a new version in place, and the old one back when that fails (root).
 #   aiws-upgrade FOLDER      FOLDER: the unpacked new version. From a version without this command:
 #                            bash FOLDER/server/bin/aiws-upgrade FOLDER
+#   aiws-upgrade --when-idle FOLDER
+#                            the same in the background, as soon as no tab is busy (at most 6 hours from now)
 #   aiws-upgrade rollback    puts the version before the last upgrade back, with its databases. What was written since is lost
 #
 # Upgrade: refuses an older version and a busy tab; makes a backup (aiws-backup, read back); stops the runners and PHP; copies
@@ -23,7 +25,19 @@ WWW=${AIWS_WWW_USER:-www-data}
 VERSION_RE='^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$'
 die() { echo "aiws-upgrade: $*" >&2; exit 1; }
 say() { printf '\n-- %s\n' "$*"; }
-[ $# -eq 1 ] && [[ $1 != -* ]] || { sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+WAIT=
+if [ $# -eq 2 ] && [ "$1" = --when-idle ]; then
+  # A chat that changes AI DevHub is itself a busy tab: this goes on after its answer has ended.
+  need_root
+  N=$(realpath -e -- "$2" 2>/dev/null) && [ -f "$N/server/install.sh" ] || die "$2 is not a copy of AI DevHub"
+  command -v systemd-run >/dev/null || die "this needs systemd"
+  systemd-run -q --collect --unit=aiws-upgrade-waiting --description="AI DevHub: an update that waits until no tab is busy" \
+    "$(readlink -f "$0")" --wait "$N" || die "it could not be started; one may be waiting already (systemctl status aiws-upgrade-waiting)"
+  echo "The update starts when no tab is busy. Follow it: journalctl -u aiws-upgrade-waiting   Give it up: systemctl stop aiws-upgrade-waiting"
+  exit 0
+fi
+if [ $# -eq 2 ] && [ "$1" = --wait ]; then WAIT=1; shift; fi
+[ $# -eq 1 ] && [[ $1 != -* ]] || { sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 need_root
 take_lock aiws-upgrade || die "another upgrade is running"
 
@@ -179,6 +193,13 @@ from=$(version_of "$OPT"); to=$(version_of "$NEW")
 [[ $from =~ $VERSION_RE ]] && [[ $to =~ $VERSION_RE ]] || die "the versions cannot be read (installed \"$from\", new \"$to\")"
 [ "$(printf '%s\n%s\n' "$from" "$to" | sort -V | tail -1)" = "$to" ] || die "$to is older than the installed $from (to go back: aiws-upgrade rollback)"
 echo "AI DevHub $from -> $to"
+if [ -n "$WAIT" ]; then
+  busy_until=$((SECONDS + ${AIWS_UPGRADE_WAIT:-21600}))
+  until (quiet) >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$busy_until" ] || { result "$from" "$to" false "The update to $to did not start: the tabs were never idle. Version $from goes on."; die "the tabs were never idle; nothing was changed"; }
+    sleep "${AIWS_UPGRADE_POLL:-5}"
+  done
+fi
 quiet
 site_answers || die "the site does not answer now; put that right first. Nothing was changed"
 need=$(( $(du -sb "$OPT" | cut -f1) * 3 + 2147483648 ))

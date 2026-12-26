@@ -67,6 +67,7 @@ refuse "a folder that is not AI DevHub" "$U" "$W/nginx"
 node -e 'require("http").createServer((q,r)=>r.end(JSON.stringify({conversations:[{id:"c"}]}))).listen(process.argv[1])' "$W/busy.sock" & bp=$!
 sleep 0.5; mv "$AIWS_RUN/work2/http.sock" "$W/real.sock"; ln -s "$W/busy.sock" "$AIWS_RUN/work2/http.sock"
 run "$U" "$W/v180" && bad "upgraded a busy tab" || { grep -q 'something is running' "$LOG" && ok "a busy tab" || bad "another reason"; }
+AIWS_UPGRADE_WAIT=1 AIWS_UPGRADE_POLL=1 run "$U" --wait "$W/v180" && bad "upgraded a tab that stayed busy" || { grep -q 'never idle' "$LOG" && ok "waiting for a tab that stays busy ends" || bad "another reason"; }
 mv -f "$W/real.sock" "$AIWS_RUN/work2/http.sock"; kill "$bp" 2>/dev/null; wait "$bp" 2>/dev/null
 AIWS_BACKUP_MIN_FREE_GB=100000 run "$U" "$W/v180" && bad "upgraded without a backup" || { grep -q 'backup did not succeed' "$LOG" && ok "when the backup fails" || bad "another reason"; }
 whole && ok "after these all is as it was" || bad "changed"

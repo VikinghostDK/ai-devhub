@@ -368,7 +368,7 @@ function drawComposer(s) {
   const names = parts.map((p) => NAMES[PROVIDERS.indexOf(p)]);
   const saving = ctx.models.saving();
   const team = ctx.team.enabled() && ctx.team.members();
-  const key = JSON.stringify([where, parts, team, ctx.models.localMode(), conv && [conv.busy, conv.mode, conv.participants], saving, imageOn, s.attachments.map((f) => f.id), s.uploads.map((u) => [u.name, u.status, u.error]), s.busy.send]);
+  const key = JSON.stringify([where, parts, team, ctx.models.localMode(), conv && [conv.busy, conv.mode, conv.participants], saving, imageOn, s.attachments.map((f) => f.id), s.uploads.map((u) => [u.name, u.status, u.error, u.percent]), s.busy.send]);
   if (key === composerKey) return;
   composerKey = key;
   const pick = $('#pick');
@@ -408,7 +408,7 @@ function drawComposer(s) {
     } else chips.push(h('button', { class: 'chip', 'data-file': f.id, 'aria-label': 'Remove ' + f.name },
       icon('clip', 15), h('span', { text: f.name }), icon('close', 14)));
   }
-  for (const u of s.uploads) {
+  for (const [n, u] of s.uploads.entries()) {
     if (u.status === 'done') continue;
     if (u.preview) {
       chips.push(h('div', { class: 'draftPicture pending' },
@@ -416,10 +416,11 @@ function drawComposer(s) {
       continue;
     }
     const sending = u.status === 'uploading';
-    const detail = sending ? 'Uploading…' : u.error || 'Upload failed';
-    chips.push(h(sending ? 'span' : 'button', { class: 'chip ' + (sending ? 'sending' : 'failed'),
-      'data-upload': sending ? null : u.name, 'aria-label': sending ? null : 'Dismiss ' + u.name + ' · ' + detail },
-    icon(sending ? 'upload' : 'alert', 16), h('span', {}, u.name, h('small', { text: detail })), !sending && icon('close', 14)));
+    const large = sending && u.percent !== undefined;
+    const detail = sending ? (large ? `Uploading ${u.percent}%` : 'Uploading…') : u.error || 'Upload failed';
+    chips.push(h(sending && !large ? 'span' : 'button', { class: 'chip ' + (sending ? 'sending' : 'failed'),
+      'data-upload': sending && !large ? null : n, 'aria-label': sending && !large ? null : (large ? 'Cancel ' : 'Dismiss ') + u.name + ' · ' + detail },
+    icon(sending ? 'upload' : 'alert', 16), h('span', {}, u.name, h('small', { text: detail })), (!sending || large) && icon('close', 14)));
   }
   const focusedChip = $('#extras').contains(document.activeElement);
   fill($('#extras'), chips);
@@ -431,7 +432,8 @@ $('#extras').addEventListener('click', (e) => {
   if (!b) return;
   if (b.dataset.image) ctx.thread.viewImage(b);
   if (b.dataset.file) client.removeAttachment(b.dataset.file);
-  if (b.dataset.upload) { client.state.uploads = client.state.uploads.filter((u) => u.name !== b.dataset.upload || u.status === 'uploading'); schedule(); }
+  const drop = b.dataset.upload && client.state.uploads[b.dataset.upload];
+  if (drop) client.dropUpload(drop);
 });
 $('#image').onclick = () => { imageOn = !imageOn; composerKey = ''; schedule(); input.focus(); };
 $('#attach').onclick = () => $('#file').click();
