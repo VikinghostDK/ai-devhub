@@ -67,6 +67,15 @@ quiet() { # no tab may be busy, and every runner answers
     esac
   done
 }
+when_quiet() { # quiet, or with --when-idle: as soon as it is
+  if [ -n "$WAIT" ]; then
+    until (quiet) >/dev/null 2>&1; do
+      [ "$SECONDS" -lt "${AIWS_UPGRADE_WAIT:-21600}" ] || { result "$from" "$to" false "The update to $to did not start: the tabs were never idle. Version $from goes on."; die "the tabs were never idle; nothing was changed"; }
+      sleep "${AIWS_UPGRADE_POLL:-5}"
+    done
+  fi
+  quiet
+}
 stop_all() {
   local t rc=0
   for t in "${TABS[@]}"; do $SYSTEMCTL stop "aiws@$t.service" || rc=1; done
@@ -193,14 +202,7 @@ from=$(version_of "$OPT"); to=$(version_of "$NEW")
 [[ $from =~ $VERSION_RE ]] && [[ $to =~ $VERSION_RE ]] || die "the versions cannot be read (installed \"$from\", new \"$to\")"
 [ "$(printf '%s\n%s\n' "$from" "$to" | sort -V | tail -1)" = "$to" ] || die "$to is older than the installed $from (to go back: aiws-upgrade rollback)"
 echo "AI DevHub $from -> $to"
-if [ -n "$WAIT" ]; then
-  busy_until=$((SECONDS + ${AIWS_UPGRADE_WAIT:-21600}))
-  until (quiet) >/dev/null 2>&1; do
-    [ "$SECONDS" -lt "$busy_until" ] || { result "$from" "$to" false "The update to $to did not start: the tabs were never idle. Version $from goes on."; die "the tabs were never idle; nothing was changed"; }
-    sleep "${AIWS_UPGRADE_POLL:-5}"
-  done
-fi
-quiet
+when_quiet
 site_answers || die "the site does not answer now; put that right first. Nothing was changed"
 need=$(( $(du -sb "$OPT" | cut -f1) * 3 + 2147483648 ))
 for t in "${TABS[@]}"; do n=$(find "$HOMES/$AIWS_USER_PREFIX$t/data" -maxdepth 2 -type f -printf '%s\n' 2>/dev/null | awk '{s += $1} END {printf "%.0f", s}'); need=$((need + ${n:-0})); done
@@ -209,7 +211,7 @@ install -d -m 0700 "$UPGRADES" || die "$UPGRADES could not be made"
 
 say "a backup first"
 bash "$HERE/aiws-backup" || die "the backup did not succeed, so nothing was changed"
-quiet   # the backup took a while
+when_quiet   # the backup took a while
 
 C="$UPGRADES/$(date +%Y%m%dT%H%M%S)-$from"
 stage=0
